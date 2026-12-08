@@ -980,6 +980,31 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       return;
     }
 
+    // If triggered from the active reader's toolbar with the same docId, pair it with another doc on the right
+    if (state.activeTabId === docId) {
+      const peerTab = state.tabs.find((t) => t.documentId !== docId);
+      const peerDoc =
+        (peerTab && state.documents.find((d) => d.id === peerTab.documentId)) ||
+        state.documents.find(
+          (doc) => doc.id !== docId && (doc.status === 'reading' || doc.status === 'pinned')
+        ) ||
+        state.documents.find((doc) => doc.id !== docId);
+
+      if (peerDoc) {
+        set({ splitDocId: peerDoc.id });
+        get().scheduleSessionPersist();
+        return;
+      }
+
+      get().pushToast({
+        tone: 'info',
+        title: '暂无其他文档可供分屏对照',
+        description: '拖入或添加第二篇文档后即可开启双栏对照阅读',
+        durationMs: 3500
+      });
+      return;
+    }
+
     // If currently on home, try pairing with an existing open tab or another reading doc
     const otherTab = state.tabs.find((t) => t.documentId !== docId);
     if (otherTab) {
