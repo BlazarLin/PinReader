@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ExternalLink,
+  Globe,
+  Hash,
+  Loader2,
+  RefreshCw,
+  ShieldCheck
+} from 'lucide-react';
+import { api } from '@renderer/lib/api';
+import type { ViewerCommonProps } from './types';
+
+interface HtmlAnchorItem {
+  id: string;
+  label: string;
+}
+
+function getFileBasename(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/');
+  const idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function buildFallbackProtocolUrl(docId: string, filePath: string): string {
+  const base = getFileBasename(filePath) || 'index.html';
+  return `local-doc://${encodeURIComponent(docId)}/${encodeURIComponent(base)}`;
+}
+
+export function HtmlViewer({
+  doc,
+  reloadVersion = 0,
+  focusRequest,
+  onProgressChange,
+  onSelectionChange,
+  onReadError
+}: ViewerCommonProps) {
+  const [baseUrl, setBaseUrl] = useState<string>(() =>
+    buildFallbackProtocolUrl(doc.id, doc.filePath)
+  );
+  const [iframeReady, setIframeReady] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [localReloadTick, setLocalReloadTick] = useState<number>(0);
+  const [anchors, setAnchors] = useState<HtmlAnchorItem[]>([]);
+  const [hashInput, setHashInput] = useState<string>('');
+  const [pageTitle, setPageTitle] = useState<string>('');
+  const [scrollPercent, setScrollPercent] = useState<number | null>(
+    typeof doc.progress.percent === 'number' ? doc.progress.percent : null
+  );
+  const [crossOriginLimited, setCrossOriginLimited] = useState<boolean>(false);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const isProgrammaticScrollRef = useRef<boolean>(false);
+
+  const onProgressChangeRef = useRef(onProgressChange);
+  onProgressChangeRef.current = onProgressChange;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  const onReadErrorRef = useRef(onReadError);
+  onReadErrorRef.current = onReadError;
+
+  // Fetch canonical protocolUrl from main process (verifies readability as well)
+  useEffect(() => {
+    let cancelled = false;
+    setLoadError(null);
+    setIframeReady(false);
+
+    api.docs
+      .readContent(doc.id, false)
+      .then((payload) => {
+        if (cancelled) return;
+        const url = payload.protocolUrl || buildFallbackProtocolUrl(doc.id, doc.filePath);
+        setBaseUrl(url);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : '无法访问 HTML 本地文件';
+        setLoadError(msg);
+        onReadErrorRef.current?.(msg);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [doc.id, doc.filePath, reloadVersion, localReloadTick]);
+
+  // Construct iframe src with cache-busting parameter only on explicit reloads
+  const iframeSrc = useMemo(() => {
+    const version = reloadVersion + localReloadTick;
+    if (version <= 0) return baseUrl;
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${sep}_r=${version}`;
+  }, [baseUrl, reloadVersion, localReloadTick]);
+
+  // Clean up any attached iframe DOM listeners
+  const detachIframeListeners = useCallback(() => {
+    if (cleanupListenersRef.current) {
+      cleanupListenersRef.current();
+      cleanupListenersRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => detachIframeListeners();
+  }, [detachIframeListeners]);
+
+  const jumpToAnchorInIframe = useCallback((headingId?: string, percent?: number) => {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+
+    try {
+      const win = iframe.contentWindow;
+      const iframeDoc = iframe.contentDocument;
+      if (!win || !iframeDoc) return;
+
+      isProgrammaticScrollRef.current = true;
+      window.setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+      }, 400);
+
+      if (headingId) {
+        const cleanId = headingId.replace(/^#/, '');
+        const el =
+          iframeDoc.getElementById(cleanId) ??
+          iframeDoc.querySelector<HTMLElement>(`[name="${CSS.escape(cleanId)}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+      }
+
+      if (typeof percent === 'number' && Number.isFinite(percent)) {
+        const docEl = iframeDoc.documentElement;
+        const body = iframeDoc.body;
+        const scrollHeight = Math.max(docEl?.scrollHeight ?? 0, body?.scrollHeight ?? 0);
+        const maxScroll = Math.max(0, scrollHeight - win.innerHeight);
+        win.scrollTo({
+          top: Math.round((Math.min(100, Math.max(0, percent)) / 100) * maxScroll),
+          behavior: 'smooth'
+        });
+      }
+    } catch {
+      // Cross-origin restriction: fallback to hash navigation if headingId provided
+      if (headingId) {
+        const cleanId = headingId.replace(/^#/, '');
+        const hashBase = baseUrl.split('#')[0];
+        iframe.src = `${hashBase}#${encodeURIComponent(cleanId)}`;
+      }
+    }
+  }, [baseUrl]);
+
+  // Handle runtime focusRequest (e.g. clicking note anchor in side drawer)
+  useEffect(() => {
+    if (!focusRequest?.anchor || !iframeReady) return;
+    jumpToAnchorInIframe(focusRequest.anchor.headingId, focusRequest.anchor.percent);
+  }, [focusRequest, iframeReady, jumpToAnchorInIframe]);
+
+  const handleIframeLoad = useCallback(() => {
+    setIframeReady(true);
+    detachIframeListeners();
+
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+
+    // Attempt to bind same-origin scroll & anchor tracking; degrade gracefully on cross-origin
+    try {
+      const win = iframe.contentWindow;
+      const iframeDoc = iframe.contentDocument;
+      if (!win || !iframeDoc) {
+        setCrossOriginLimited(true);
+        return;
+      }
+
+      // Access title to verify same-origin read permission
+      const titleText = iframeDoc.title?.trim() ?? '';
+      setPageTitle(titleText);
+      setCrossOriginLimited(false);
+
+      // Extract in-page headings/anchors for quick navigation
+      const found: HtmlAnchorItem[] = [];
+      const seen = new Set<string>();
+      const candidates = iframeDoc.querySelectorAll<HTMLElement>(
+        'h1[id], h2[id], h3[id], section[id], a[name]'
+      );
+      for (const el of candidates) {
+        const id = el.getAttribute('id') || el.getAttribute('name') || '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const label = (el.textContent || id).trim().slice(0, 60);
+        found.push({ id, label: label || id });
+        if (found.length >= 60) break;
+      }
+      setAnchors(found);
+
+      // Restore initial reading position if saved
+      const savedScrollTop = doc.progress.scrollTop;
+      const savedPercent = doc.progress.percent;
+      if (focusRequest?.anchor) {
+        jumpToAnchorInIframe(focusRequest.anchor.headingId, focusRequest.anchor.percent);
+      } else if (typeof savedScrollTop === 'number' && savedScrollTop > 0) {
+        isProgrammaticScrollRef.current = true;
+        win.scrollTo(0, savedScrollTop);
+        window.setTimeout(() => {
+          isProgrammaticScrollRef.current = false;
+        }, 300);
+      } else if (typeof savedPercent === 'number' && savedPercent > 0) {
+        const scrollHeight = Math.max(
+          iframeDoc.documentElement?.scrollHeight ?? 0,
+          iframeDoc.body?.scrollHeight ?? 0
+        );
+        const maxScroll = Math.max(0, scrollHeight - win.innerHeight);
+        if (maxScroll > 0) {
+          isProgrammaticScrollRef.current = true;
+          win.scrollTo(0, Math.round((Math.min(100, savedPercent) / 100) * maxScroll));
+          window.setTimeout(() => {
+            isProgrammaticScrollRef.current = false;
+          }, 300);
+        }
+      }
+
+      let rafId: number | null = null;
+      const handleScroll = () => {
+        if (rafId !== null) return;
+        rafId = win.requestAnimationFrame(() => {
+          rafId = null;
+          try {
+            const scrollHeight = Math.max(
+              iframeDoc.documentElement?.scrollHeight ?? 0,
+              iframeDoc.body?.scrollHeight ?? 0
+            );
+            const maxScroll = Math.max(0, scrollHeight - win.innerHeight);
+            const top = win.scrollY || iframeDoc.documentElement?.scrollTop || 0;
+            const percent =
+              maxScroll <= 0
+                ? 100
+                : Math.min(100, Math.max(0, Math.round((top / maxScroll) * 100)));
+            setScrollPercent(percent);
+            onProgressChangeRef.current?.({
+              progressType: 'scroll_percent',
+              progress: {
+                percent,
+                scrollTop: Math.round(top),
+                headingId: win.location.hash ? win.location.hash.slice(1) : undefined
+              },
+              userInteracted: !isProgrammaticScrollRef.current
+            });
+          } catch {
+            setCrossOriginLimited(true);
+          }
+        });
+      };
+
+      const handleSelection = () => {
+        try {
+          const text = win.getSelection()?.toString().trim() ?? '';
+          onSelectionChangeRef.current?.(text);
+        } catch {
+          // ignore cross-origin error
+        }
+      };
+
+      win.addEventListener('scroll', handleScroll, { passive: true });
+      iframeDoc.addEventListener('mouseup', handleSelection);
+
+      cleanupListenersRef.current = () => {
+        try {
+          if (rafId !== null) win.cancelAnimationFrame(rafId);
+          win.removeEventListener('scroll', handleScroll);
+          iframeDoc.removeEventListener('mouseup', handleSelection);
+        } catch {
+          // iframe may already be unloaded
+        }
+      };
+    } catch {
+      // Cross-origin isolation (local-doc:// vs app origin) is expected in Electron; degrade cleanly
+      setCrossOriginLimited(true);
+      setAnchors([]);
+    }
+  }, [detachIframeListeners, doc.progress.percent, doc.progress.scrollTop, focusRequest, jumpToAnchorInIframe]);
+
+  const handleHashJumpSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = hashInput.trim().replace(/^#/, '');
+    if (!cleaned) return;
+    jumpToAnchorInIframe(cleaned);
+  };
+
+  const handleOpenInBrowser = () => {
+    void api.system.openExternal(doc.filePath);
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-slate-50">
+      {/* Compact HTML viewer action bar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-600">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLocalReloadTick((t) => t + 1)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 transition hover:bg-slate-50"
+            title="重新加载 HTML 页面"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${!iframeReady && !loadError ? 'animate-spin' : ''}`} />
+            <span>重载</span>
+          </button>
+
+          <span
+            className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"
+            title="页面运行于 local-doc:// 沙箱隔离源中，允许加载同目录相对 CSS/JS/图片资源"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>沙箱隔离</span>
+          </span>
+
+          {anchors.length > 0 ? (
+            <div className="flex items-center gap-1">
+              <Hash className="h-3.5 w-3.5 text-slate-400" />
+              <select
+                aria-label="页内锚点跳转"
+                defaultValue=""
+                onChange={(e) => {
+                  if (e.target.value) {
+                    jumpToAnchorInIframe(e.target.value);
+                  }
+                }}
+                className="max-w-[180px] rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700 focus:border-indigo-400 focus:outline-none"
+              >
+                <option value="">页内锚点 ({anchors.length})</option>
+                {anchors.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    #{a.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <form onSubmit={handleHashJumpSubmit} className="hidden items-center gap-1 sm:flex">
+              <Hash className="h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={hashInput}
+                onChange={(e) => setHashInput(e.target.value)}
+                placeholder="锚点 ID 跳转"
+                className="w-28 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
+              />
+            </form>
+          )}
+
+          {pageTitle && (
+            <span className="hidden max-w-[200px] truncate text-slate-400 lg:inline" title={pageTitle}>
+              {pageTitle}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {scrollPercent !== null && !crossOriginLimited ? (
+            <span className="tabular-nums text-slate-500">{scrollPercent}%</span>
+          ) : (
+            <span
+              className="hidden items-center gap-1 text-[11px] text-slate-400 md:inline-flex"
+              title="HTML 运行在独立 local-doc:// 源下，已启用跨源隔离保护"
+            >
+              <Globe className="h-3 w-3" />
+              <span>独立源视图</span>
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={handleOpenInBrowser}
+            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 font-medium text-indigo-700 transition hover:bg-indigo-100"
+            title="使用系统默认浏览器打开完整网页"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span>在系统默认浏览器中打开</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sandboxed iframe container */}
+      <div className="relative min-h-0 flex-1 bg-white">
+        {loadError ? (
+          <div className="flex h-full items-center justify-center p-6">
+            <div className="max-w-md rounded-xl border border-rose-200 bg-white p-5 text-center shadow-xs">
+              <AlertCircle className="mx-auto mb-2 h-8 w-8 text-rose-500" />
+              <div className="text-sm font-medium text-slate-800">无法加载 HTML 页面</div>
+              <p className="mt-1 text-xs text-slate-500">{loadError}</p>
+              <div className="mt-3 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLocalReloadTick((t) => t + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重试
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenInBrowser}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  外部浏览器打开
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            {!iframeReady && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/85 text-sm text-slate-500">
+                <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
+                <span>正在沙箱中渲染 HTML 文档...</span>
+              </div>
+            )}
+            <iframe
+              key={`${doc.id}-${reloadVersion}-${localReloadTick}`}
+              ref={iframeRef}
+              src={iframeSrc}
+              title={doc.title}
+              sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+              onLoad={handleIframeLoad}
+              className="h-full w-full border-0 bg-white"
+            />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
