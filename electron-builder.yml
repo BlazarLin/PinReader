@@ -1,0 +1,15 @@
+appId: com.docworkbench.app
+productName: DocWorkbench
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - package.json
+win:
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

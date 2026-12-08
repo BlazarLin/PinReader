@@ -1,0 +1,46 @@
+{
+  "name": "doc-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local desktop workbench for managing and reading Markdown, HTML, PDF, and TXT engineering documents",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "package:win": "npm run build && electron-builder --win"
+  },
+  "dependencies": {
+    "chokidar": "^4.0.3",
+    "diff": "^8.0.2",
+    "highlight.js": "^11.12.0",
+    "lucide-react": "^1.89.0",
+    "markdown-it": "^14.1.0",
+    "mermaid": "^11.12.0",
+    "pdfjs-dist": "^5.4.54",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/diff": "^8.0.0",
+    "@types/markdown-it": "^14.1.2",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}
