@@ -20,12 +20,27 @@ export function extractMarkdownPlainText(raw: string): string {
   let text = raw.replace(/^\uFEFF/, '');
   // Strip optional YAML frontmatter
   text = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+
+  // Preserve fenced code blocks and inline code spans verbatim so code identifiers/operators aren't mangled
+  const preservedCode: string[] = [];
+  const stashCode = (code: string): string => {
+    const idx = preservedCode.length;
+    preservedCode.push(code);
+    return `\u0000CODE_${idx}\u0000`;
+  };
+
+  text = text.replace(
+    /^[ \t]*(`{3,}|~{3,})[^\n]*\r?\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm,
+    (_match, _fence: string, body: string) => stashCode(body)
+  );
+  text = text.replace(/`([^`\r\n]+)`/g, (_match, code: string) => stashCode(code));
+
   // Remove HTML comments
   text = text.replace(/<!--[\s\S]*?-->/g, ' ');
   // Keep image alt text and link text, discard URLs
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-  // Strip code fence delimiter lines while preserving code content
+  // Strip stray unclosed code fence delimiters
   text = text.replace(/^[ \t]*```[^\n]*$/gm, '');
   text = text.replace(/^[ \t]*~~~[^\n]*$/gm, '');
   // Strip heading hashes, blockquotes, horizontal rules, list markers
@@ -34,14 +49,22 @@ export function extractMarkdownPlainText(raw: string): string {
   text = text.replace(/^[ \t]*([-*_]){3,}[ \t]*$/gm, '');
   text = text.replace(/^[ \t]*[-*+][ \t]+/gm, '');
   text = text.replace(/^[ \t]*\d+\.[ \t]+/gm, '');
-  // Strip inline emphasis and inline code backticks
-  text = text.replace(/`([^`]+)`/g, '$1');
-  text = text.replace(/(\*\*|__)(.*?)\1/g, '$2');
-  text = text.replace(/(\*|_)(.*?)\1/g, '$2');
-  text = text.replace(/~~(.*?)~~/g, '$1');
+  // Strip inline emphasis while honoring CommonMark/GFM intra-word underscore rules
+  text = text.replace(/\*\*(\S(?:[^\n]*?\S)?)\*\*/g, '$1');
+  text = text.replace(/(?<![\p{L}\p{N}_])__(\S(?:[^\n]*?\S)?)__(?![\p{L}\p{N}_])/gu, '$1');
+  text = text.replace(/(?<!\*)\*(\S(?:[^\n*]*?\S)?)\*(?!\*)/g, '$1');
+  text = text.replace(/(?<![\p{L}\p{N}_])_(\S(?:[^\n_]*?\S)?)_(?![\p{L}\p{N}_])/gu, '$1');
+  text = text.replace(/~~(\S(?:[^\n]*?\S)?)~~/g, '$1');
   // Strip residual inline HTML tags
   text = text.replace(/<[^>]+>/g, ' ');
-  return trimOutput(decodeHtmlEntities(text));
+  text = decodeHtmlEntities(text);
+
+  // Restore preserved code contents
+  text = text.replace(/\u0000CODE_(\d+)\u0000/g, (_match, idx: string) => {
+    return preservedCode[Number(idx)] ?? '';
+  });
+
+  return trimOutput(text);
 }
 
 export function extractHtmlPlainText(raw: string): string {

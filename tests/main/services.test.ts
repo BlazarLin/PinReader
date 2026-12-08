@@ -71,7 +71,7 @@ import { IngestService } from '@main/services/ingestService';
 import { SearchService } from '@main/services/searchService';
 import { SnapshotService } from '@main/services/snapshotService';
 import { parseEditorCommand } from '@main/services/systemService';
-import { extractText } from '@main/services/textExtractor';
+import { extractMarkdownPlainText, extractText } from '@main/services/textExtractor';
 import { WatchService } from '@main/services/watchService';
 
 /**
@@ -408,7 +408,11 @@ describe('Main Process Backend Services & Protocol', () => {
 
     writeFileSync(
       mdFile,
-      '# 微服务治理指南\n使用 **熔断降级** 与 `ERR_CIRCUIT_OPEN` 防止级联雪崩。',
+      [
+        '# 微服务治理指南',
+        '使用 **熔断降级**、**QUANTUM_INDEX_TOKEN** 与 `ERR_CIRCUIT_OPEN` 防止级联雪崩。',
+        '配置项 file_path 与 dir_path 支持 _斜体说明_ 和 __加粗说明__。'
+      ].join('\n'),
       'utf8'
     );
     writeFileSync(
@@ -418,6 +422,18 @@ describe('Main Process Backend Services & Protocol', () => {
     );
     writeFileSync(pdfFile, createMinimalPdfBuffer('PDF_UNIQUE_KEYWORD_42'));
     writeFileSync(corruptPdf, 'this is not a real pdf file', 'utf8');
+
+    // Verify Markdown extractor preserves intra-word underscores and code identifiers while stripping emphasis
+    const mdPlain = extractMarkdownPlainText(
+      'Check **QUANTUM_INDEX_TOKEN**, `ERR_CIRCUIT_OPEN`, file_path & dir_path, _italic_ and __bold__.\n```ts\nconst my_var = __init__;\n```'
+    );
+    expect(mdPlain).toContain('QUANTUM_INDEX_TOKEN');
+    expect(mdPlain).toContain('ERR_CIRCUIT_OPEN');
+    expect(mdPlain).toContain('file_path & dir_path');
+    expect(mdPlain).toContain('italic');
+    expect(mdPlain).toContain('bold');
+    expect(mdPlain).toContain('const my_var = __init__;');
+    expect(mdPlain).not.toContain('**QUANTUM_INDEX_TOKEN**');
 
     // Verify extractText strips script/style and degrades cleanly on corrupt PDF
     const htmlExtracted = await extractText(htmlFile, 'html');
@@ -443,6 +459,14 @@ describe('Main Process Backend Services & Protocol', () => {
     const zhHits = searchService.search({ query: '熔断降级' });
     expect(zhHits).toHaveLength(1);
     expect(zhHits[0].filePath).toBe(mdFile);
+
+    const snakeTokenHits = searchService.search({ query: 'QUANTUM_INDEX_TOKEN' });
+    expect(snakeTokenHits).toHaveLength(1);
+    expect(snakeTokenHits[0].filePath).toBe(mdFile);
+
+    const snakeFieldHits = searchService.search({ query: 'file_path' });
+    expect(snakeFieldHits).toHaveLength(1);
+    expect(snakeFieldHits[0].filePath).toBe(mdFile);
 
     const htmlHits = searchService.search({ query: 'AUTH_TOKEN_EXPIRED' });
     expect(htmlHits).toHaveLength(1);
