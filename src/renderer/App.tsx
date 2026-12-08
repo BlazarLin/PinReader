@@ -1,32 +1,101 @@
-import { BookOpen, FolderInput, Layers } from 'lucide-react';
-import { SUPPORTED_EXTENSIONS } from '@shared/types';
-import { api } from '@renderer/lib/api';
+import { useEffect } from 'react';
+import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
+import { TopBar } from '@renderer/components/workbench/TopBar';
+import { TabBar } from '@renderer/components/workbench/TabBar';
+import { Sidebar } from '@renderer/components/workbench/Sidebar';
+import { SplitReaderLayout } from '@renderer/components/workbench/SplitReaderLayout';
+import { DragDropOverlay } from '@renderer/components/workbench/DragDropOverlay';
+import { ToastStack } from '@renderer/components/workbench/ToastStack';
+import { FolderImportModal } from '@renderer/components/workbench/FolderImportModal';
+import { SearchModal } from '@renderer/components/workbench/SearchModal';
+import { HealthRelinkModal } from '@renderer/components/workbench/HealthRelinkModal';
+import { WatchFoldersModal } from '@renderer/components/workbench/WatchFoldersModal';
+import { SettingsModal } from '@renderer/components/workbench/SettingsModal';
+import { DashboardPage } from '@renderer/pages/DashboardPage';
+import { DocumentListPage } from '@renderer/pages/DocumentListPage';
 
 export function App() {
-  return (
-    <div className="flex h-full flex-col items-center justify-center bg-slate-50 p-8 text-slate-800">
-      <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="mb-4 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white">
-            <BookOpen className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-semibold">DocWorkbench 文档管理工作台</h1>
-            <p className="text-sm text-slate-500">M0 工程底座与 IPC 共享契约已就绪</p>
-          </div>
-        </div>
+  const initialize = useWorkbenchStore((s) => s.initialize);
+  const dispose = useWorkbenchStore((s) => s.dispose);
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const sidebarView = useWorkbenchStore((s) => s.sidebarView);
 
-        <div className="space-y-2 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">
-          <div className="flex items-center gap-2">
-            <FolderInput className="h-4 w-4 text-blue-600" />
-            <span>支持格式：{SUPPORTED_EXTENSIONS.join(' / ')}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-blue-600" />
-            <span>运行平台：{api.platform()}</span>
-          </div>
-        </div>
+  useEffect(() => {
+    void initialize();
+    return () => {
+      dispose();
+    };
+  }, [initialize, dispose]);
+
+  // Global desktop workbench shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === 'k') {
+        e.preventDefault();
+        const state = useWorkbenchStore.getState();
+        state.setSearchModalOpen(!state.searchModalOpen);
+        return;
+      }
+
+      if (mod && key === '1') {
+        e.preventDefault();
+        useWorkbenchStore.getState().activateTab('home');
+        return;
+      }
+
+      if (mod && key === 'w') {
+        const state = useWorkbenchStore.getState();
+        if (state.activeTabId !== 'home') {
+          e.preventDefault();
+          state.closeActiveTab();
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        const closed = useWorkbenchStore.getState().closeTopModal();
+        if (closed) {
+          e.preventDefault();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#f8fafc] text-slate-900">
+      <TopBar />
+      <TabBar />
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar />
+
+        <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+          {activeTabId === 'home' ? (
+            sidebarView === 'home' ? (
+              <DashboardPage />
+            ) : (
+              <DocumentListPage />
+            )
+          ) : (
+            <SplitReaderLayout />
+          )}
+        </main>
       </div>
+
+      {/* Global Overlays & Modals */}
+      <DragDropOverlay />
+      <FolderImportModal />
+      <SearchModal />
+      <HealthRelinkModal />
+      <WatchFoldersModal />
+      <SettingsModal />
+      <ToastStack />
     </div>
   );
 }
