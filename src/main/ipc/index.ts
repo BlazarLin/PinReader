@@ -1,6 +1,9 @@
 import type { BrowserWindow } from 'electron';
+import type { WorkbenchDatabase } from '../db';
 
 export interface IpcRegistrationContext {
+  db: WorkbenchDatabase;
+  userDataDir: string;
   getMainWindow: () => BrowserWindow | null;
 }
 

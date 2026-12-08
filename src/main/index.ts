@@ -1,11 +1,13 @@
 import { app, BrowserWindow, shell } from 'electron';
 import { join } from 'path';
+import { WorkbenchDatabase } from './db';
 import { registerDocProtocol, registerDocSchemePrivileges } from './protocol';
 import { registerIpcHandlers } from './ipc';
 
 registerDocSchemePrivileges();
 
 let mainWindow: BrowserWindow | null = null;
+let database: WorkbenchDatabase | null = null;
 let disposeIpc: (() => void) | null = null;
 
 function createMainWindow(): BrowserWindow {
@@ -51,8 +53,13 @@ function createMainWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
-  registerDocProtocol();
+  const userDataDir = app.getPath('userData');
+  database = new WorkbenchDatabase(join(userDataDir, 'workbench.db'));
+
+  registerDocProtocol(database);
   disposeIpc = registerIpcHandlers({
+    db: database,
+    userDataDir,
     getMainWindow: () => mainWindow
   });
 
@@ -75,5 +82,9 @@ app.on('before-quit', () => {
   if (disposeIpc) {
     disposeIpc();
     disposeIpc = null;
+  }
+  if (database) {
+    database.close();
+    database = null;
   }
 });

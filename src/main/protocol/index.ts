@@ -1,4 +1,5 @@
 import { protocol } from 'electron';
+import type { WorkbenchDatabase } from '../db';
 
 export const LOCAL_DOC_SCHEME = 'local-doc';
 
@@ -24,7 +25,7 @@ export function registerDocSchemePrivileges(): void {
  * Registers the read-only local-doc:// protocol handler after app.whenReady().
  * Backend service stream will replace this stub with full docId lookup and path-traversal protection.
  */
-export function registerDocProtocol(): void {
+export function registerDocProtocol(_db: WorkbenchDatabase): void {
   protocol.handle(LOCAL_DOC_SCHEME, () => {
     return new Response('Document protocol handler not initialized yet.', { status: 503 });
   });
