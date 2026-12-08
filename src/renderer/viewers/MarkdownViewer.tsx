@@ -1,0 +1,662 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import MarkdownIt from 'markdown-it';
+import hljs from 'highlight.js';
+import 'highlight.js/styles/github.css';
+import mermaid from 'mermaid';
+import {
+  AlertCircle,
+  BookOpen,
+  ListTree,
+  Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw
+} from 'lucide-react';
+import { api } from '@renderer/lib/api';
+import type { NoteAnchor } from '@shared/types';
+import type { ViewerCommonProps } from './types';
+import './markdown.css';
+
+interface TocHeading {
+  id: string;
+  text: string;
+  level: number;
+}
+
+let mermaidInitialized = false;
+let mermaidRenderSeq = 0;
+
+function ensureMermaidInit(): void {
+  if (mermaidInitialized) return;
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: 'default',
+    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+  });
+  mermaidInitialized = true;
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function slugifyHeading(text: string): string {
+  const cleaned = text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\w\u4e00-\u9fa5\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return cleaned || 'section';
+}
+
+/**
+ * Rewrites relative local image paths in Markdown to `local-doc://<docId>/<encodedRelPath>`.
+ */
+function resolveLocalDocResourceUrl(docId: string, rawSrc: string): string {
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return trimmed;
+  if (
+    /^(https?:|data:|blob:|local-doc:|mailto:|tel:|#)/i.test(trimmed) ||
+    trimmed.startsWith('//')
+  ) {
+    return trimmed;
+  }
+
+  // Split query/hash suffixes so we only encode path segments
+  const suffixIdx = trimmed.search(/[?#]/);
+  const pathPart = suffixIdx >= 0 ? trimmed.slice(0, suffixIdx) : trimmed;
+  const suffix = suffixIdx >= 0 ? trimmed.slice(suffixIdx) : '';
+
+  const normalized = pathPart.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  const segments: string[] = [];
+  for (const seg of normalized.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (segments.length > 0 && segments[segments.length - 1] !== '..') {
+        segments.pop();
+      } else {
+        segments.push('..');
+      }
+    } else {
+      segments.push(encodeURIComponent(safeDecodeSegment(seg)));
+    }
+  }
+
+  if (segments.length === 0) return trimmed;
+  return `local-doc://${encodeURIComponent(docId)}/${segments.join('/')}${suffix}`;
+}
+
+function renderMarkdownDocument(
+  markdown: string,
+  docId: string
+): { html: string; headings: TocHeading[] } {
+  const headings: TocHeading[] = [];
+  const slugCounts = new Map<string, number>();
+
+  const md = new MarkdownIt({
+    html: false,
+    linkify: true,
+    typographer: true,
+    breaks: false
+  });
+
+  // Extract headings and assign deterministic slug IDs
+  const defaultHeadingOpen = md.renderer.rules.heading_open;
+  md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const inlineToken = tokens[idx + 1];
+    const level = Number(token.tag.slice(1)) || 1;
+    const rawText = inlineToken?.content?.trim() ?? '';
+    const baseSlug = slugifyHeading(rawText);
+    const seen = slugCounts.get(baseSlug) ?? 0;
+    slugCounts.set(baseSlug, seen + 1);
+    const uniqueSlug = seen === 0 ? baseSlug : `${baseSlug}-${seen + 1}`;
+
+    token.attrSet('id', uniqueSlug);
+    token.attrSet('data-heading-slug', uniqueSlug);
+
+    if (level <= 4 && rawText) {
+      headings.push({ id: uniqueSlug, text: rawText, level });
+    }
+
+    return defaultHeadingOpen
+      ? defaultHeadingOpen(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options);
+  };
+
+  // Rewrite relative image paths to local-doc://<docId>/<relPath>
+  const defaultImageRule = md.renderer.rules.image;
+  md.renderer.rules.image = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const srcIdx = token.attrIndex('src');
+    if (srcIdx >= 0 && token.attrs) {
+      const originalSrc = token.attrs[srcIdx][1];
+      token.attrs[srcIdx][1] = resolveLocalDocResourceUrl(docId, originalSrc);
+    }
+    token.attrSet('loading', 'lazy');
+    return defaultImageRule
+      ? defaultImageRule(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options);
+  };
+
+  // Wrap tables in a scrollable container
+  md.renderer.rules.table_open = () => '<div class="md-table-wrap"><table>';
+  md.renderer.rules.table_close = () => '</table></div>';
+
+  // Open external links safely
+  const defaultLinkOpen = md.renderer.rules.link_open;
+  md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const href = token.attrGet('href') ?? '';
+    if (/^https?:\/\//i.test(href)) {
+      token.attrSet('target', '_blank');
+      token.attrSet('rel', 'noopener noreferrer');
+    }
+    return defaultLinkOpen
+      ? defaultLinkOpen(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options);
+  };
+
+  // Custom fenced code block: Mermaid diagram placeholder OR highlight.js with language badge + copy button
+  md.renderer.rules.fence = (tokens, idx) => {
+    const token = tokens[idx];
+    const info = token.info.trim();
+    const lang = info.split(/\s+/)[0]?.toLowerCase() ?? '';
+    const code = token.content;
+
+    if (lang === 'mermaid') {
+      const encoded = encodeURIComponent(code);
+      return `<div class="md-mermaid-block" data-mermaid-source="${encoded}"><pre class="md-mermaid-fallback-pre"><code>${escapeHtml(code)}</code></pre></div>`;
+    }
+
+    let highlighted: string;
+    let displayLang = lang || 'text';
+    if (lang && hljs.getLanguage(lang)) {
+      try {
+        highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+      } catch {
+        highlighted = escapeHtml(code);
+      }
+    } else if (!lang) {
+      highlighted = escapeHtml(code);
+    } else {
+      try {
+        const auto = hljs.highlightAuto(code);
+        highlighted = auto.value;
+        displayLang = lang;
+      } catch {
+        highlighted = escapeHtml(code);
+      }
+    }
+
+    const encodedCode = encodeURIComponent(code);
+    return (
+      `<div class="md-code-block">` +
+      `<div class="md-code-header">` +
+      `<span class="md-code-lang">${escapeHtml(displayLang)}</span>` +
+      `<button type="button" class="md-copy-btn" data-copy-code="${encodedCode}">复制</button>` +
+      `</div>` +
+      `<pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre>` +
+      `</div>`
+    );
+  };
+
+  const html = md.render(markdown);
+  return { html, headings };
+}
+
+export function MarkdownViewer({
+  doc,
+  reloadVersion = 0,
+  focusRequest,
+  isSplitView = false,
+  onProgressChange,
+  onSelectionChange,
+  onReadError
+}: ViewerCommonProps) {
+  const [content, setContent] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [localReloadTick, setLocalReloadTick] = useState<number>(0);
+  const [tocOpen, setTocOpen] = useState<boolean>(!isSplitView);
+  const [activeHeadingId, setActiveHeadingId] = useState<string>('');
+  const [scrollPercent, setScrollPercent] = useState<number>(doc.progress.percent ?? 0);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const restoredDocKeyRef = useRef<string>('');
+  const isProgrammaticScrollRef = useRef<boolean>(false);
+  const rafScrollRef = useRef<number | null>(null);
+
+  const onProgressChangeRef = useRef(onProgressChange);
+  onProgressChangeRef.current = onProgressChange;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  const onReadErrorRef = useRef(onReadError);
+  onReadErrorRef.current = onReadError;
+
+  // Read markdown text from disk via IPC
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    api.docs
+      .readContent(doc.id, false)
+      .then((payload) => {
+        if (cancelled) return;
+        setContent(payload.text ?? '');
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : '无法读取 Markdown 文件内容';
+        setError(message);
+        setLoading(false);
+        onReadErrorRef.current?.(message);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [doc.id, reloadVersion, localReloadTick]);
+
+  const { html, headings } = useMemo(
+    () => renderMarkdownDocument(content, doc.id),
+    [content, doc.id]
+  );
+
+  // Render Mermaid diagrams after HTML is injected into DOM
+  useEffect(() => {
+    if (loading || error || !contentRef.current) return;
+    const container = contentRef.current;
+    const blocks = Array.from(container.querySelectorAll<HTMLElement>('.md-mermaid-block'));
+    if (blocks.length === 0) return;
+
+    let cancelled = false;
+    ensureMermaidInit();
+
+    const renderBlocks = async () => {
+      for (let i = 0; i < blocks.length; i++) {
+        if (cancelled) return;
+        const block = blocks[i];
+        const encoded = block.dataset.mermaidSource ?? '';
+        let source = '';
+        try {
+          source = decodeURIComponent(encoded);
+        } catch {
+          source = encoded;
+        }
+        const renderId = `mmd-${++mermaidRenderSeq}-${i}`;
+        try {
+          const { svg, bindFunctions } = await mermaid.render(renderId, source);
+          if (cancelled) return;
+          block.innerHTML = `<div class="md-mermaid-svg">${svg}</div>`;
+          const svgContainer = block.querySelector('.md-mermaid-svg');
+          if (svgContainer && bindFunctions) {
+            bindFunctions(svgContainer);
+          }
+        } catch (err: unknown) {
+          if (cancelled) return;
+          // Clean up any temporary error element Mermaid appended to body
+          document.getElementById(`d${renderId}`)?.remove();
+          document.getElementById(renderId)?.remove();
+          const errMsg = err instanceof Error ? err.message : '语法解析失败';
+          block.innerHTML =
+            `<div class="md-mermaid-fallback-badge">Mermaid 渲染失败（${escapeHtml(errMsg.slice(0, 80))}），已回退源码</div>` +
+            `<pre class="md-mermaid-fallback-pre"><code>${escapeHtml(source)}</code></pre>`;
+        }
+      }
+    };
+
+    void renderBlocks();
+    return () => {
+      cancelled = true;
+    };
+  }, [html, loading, error]);
+
+  // Helper to scroll to a heading or percent anchor
+  const scrollToAnchor = useCallback(
+    (anchor: NoteAnchor, smooth = true) => {
+      const scrollEl = scrollContainerRef.current;
+      const bodyEl = contentRef.current;
+      if (!scrollEl || !bodyEl) return;
+
+      isProgrammaticScrollRef.current = true;
+      window.setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+      }, 450);
+
+      if (anchor.headingId) {
+        const target = bodyEl.querySelector<HTMLElement>(
+          `[data-heading-slug="${CSS.escape(anchor.headingId)}"]`
+        );
+        if (target) {
+          target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+          target.classList.remove('md-heading-flash');
+          void target.offsetWidth;
+          target.classList.add('md-heading-flash');
+          setActiveHeadingId(anchor.headingId);
+          return;
+        }
+      }
+
+      if (typeof anchor.percent === 'number' && Number.isFinite(anchor.percent)) {
+        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        const top = Math.round((Math.min(100, Math.max(0, anchor.percent)) / 100) * maxScroll);
+        scrollEl.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+      }
+    },
+    []
+  );
+
+  // Restore saved reading position once content loads for this document
+  useEffect(() => {
+    if (loading || error || !scrollContainerRef.current || !contentRef.current) return;
+    const restoreKey = `${doc.id}:${reloadVersion}:${localReloadTick}`;
+    if (restoredDocKeyRef.current === restoreKey) return;
+    restoredDocKeyRef.current = restoreKey;
+
+    const timer = window.setTimeout(() => {
+      const scrollEl = scrollContainerRef.current;
+      const bodyEl = contentRef.current;
+      if (!scrollEl || !bodyEl) return;
+
+      if (focusRequest?.anchor) {
+        scrollToAnchor(focusRequest.anchor, false);
+        return;
+      }
+
+      isProgrammaticScrollRef.current = true;
+      window.setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+      }, 350);
+
+      const { headingId, scrollTop, percent } = doc.progress;
+      if (headingId) {
+        const headingEl = bodyEl.querySelector<HTMLElement>(
+          `[data-heading-slug="${CSS.escape(headingId)}"]`
+        );
+        if (headingEl) {
+          headingEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+          setActiveHeadingId(headingId);
+          return;
+        }
+      }
+
+      if (typeof scrollTop === 'number' && scrollTop > 0) {
+        scrollEl.scrollTop = scrollTop;
+      } else if (typeof percent === 'number' && percent > 0) {
+        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        scrollEl.scrollTop = Math.round((Math.min(100, percent) / 100) * maxScroll);
+      }
+    }, 60);
+
+    return () => window.clearTimeout(timer);
+  }, [loading, error, doc.id, doc.progress, focusRequest, reloadVersion, localReloadTick, scrollToAnchor]);
+
+  // Respond to runtime focusAnchor changes (e.g. clicking a note excerpt)
+  useEffect(() => {
+    if (!focusRequest?.anchor || loading || error) return;
+    scrollToAnchor(focusRequest.anchor, true);
+  }, [focusRequest, loading, error, scrollToAnchor]);
+
+  // Track scroll progress & active heading
+  const handleScroll = useCallback(() => {
+    if (rafScrollRef.current !== null) return;
+    rafScrollRef.current = window.requestAnimationFrame(() => {
+      rafScrollRef.current = null;
+      const scrollEl = scrollContainerRef.current;
+      const bodyEl = contentRef.current;
+      if (!scrollEl || !bodyEl) return;
+
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const currentTop = scrollEl.scrollTop;
+      const percent =
+        maxScroll <= 0 ? 100 : Math.min(100, Math.max(0, Math.round((currentTop / maxScroll) * 100)));
+      setScrollPercent(percent);
+
+      // Find the last heading whose top is above the container viewport threshold
+      const containerRect = scrollEl.getBoundingClientRect();
+      const headingEls = bodyEl.querySelectorAll<HTMLElement>('[data-heading-slug]');
+      let currentHeadingId = '';
+      let currentHeadingText = '';
+      for (const el of headingEls) {
+        const rect = el.getBoundingClientRect();
+        if (rect.top - containerRect.top <= 96) {
+          currentHeadingId = el.dataset.headingSlug ?? '';
+          currentHeadingText = el.textContent?.trim() ?? '';
+        } else {
+          break;
+        }
+      }
+
+      if (currentHeadingId) {
+        setActiveHeadingId(currentHeadingId);
+      }
+
+      onProgressChangeRef.current?.({
+        progressType: currentHeadingId ? 'heading_anchor' : 'scroll_percent',
+        progress: {
+          percent,
+          scrollTop: Math.round(currentTop),
+          headingId: currentHeadingId || undefined,
+          headingText: currentHeadingText || undefined
+        },
+        userInteracted: !isProgrammaticScrollRef.current
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafScrollRef.current !== null) {
+        window.cancelAnimationFrame(rafScrollRef.current);
+      }
+    };
+  }, []);
+
+  // Delegate clicks on code copy buttons and internal #hash links
+  const handleContentClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      const copyBtn = target.closest<HTMLButtonElement>('.md-copy-btn');
+      if (copyBtn) {
+        e.preventDefault();
+        const encoded = copyBtn.dataset.copyCode ?? '';
+        let code = '';
+        try {
+          code = decodeURIComponent(encoded);
+        } catch {
+          code = encoded;
+        }
+        const writeCopy = async () => {
+          try {
+            await navigator.clipboard.writeText(code);
+          } catch {
+            const ta = document.createElement('textarea');
+            ta.value = code;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          copyBtn.textContent = '已复制';
+          copyBtn.dataset.copied = 'true';
+          window.setTimeout(() => {
+            copyBtn.textContent = '复制';
+            delete copyBtn.dataset.copied;
+          }, 1600);
+        };
+        void writeCopy();
+        return;
+      }
+
+      const anchorEl = target.closest<HTMLAnchorElement>('a');
+      if (anchorEl) {
+        const href = anchorEl.getAttribute('href') ?? '';
+        if (href.startsWith('#')) {
+          e.preventDefault();
+          const slug = safeDecodeSegment(href.slice(1));
+          scrollToAnchor({ type: 'heading', headingId: slug }, true);
+        }
+      }
+    },
+    [scrollToAnchor]
+  );
+
+  // Report text selection to parent shell (for notes & AI Q&A)
+  const handleMouseUp = useCallback(() => {
+    const sel = window.getSelection()?.toString().trim() ?? '';
+    onSelectionChangeRef.current?.(sel);
+  }, []);
+
+  const showTocSidebar = tocOpen && headings.length > 0;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-slate-50/70">
+      {/* Compact Markdown sub-toolbar */}
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/90 px-3 py-1.5 text-xs text-slate-600">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTocOpen((v) => !v)}
+            disabled={headings.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+            title={showTocSidebar ? '收起目录大纲' : '展开目录大纲'}
+          >
+            {showTocSidebar ? (
+              <PanelLeftClose className="h-3.5 w-3.5 text-slate-500" />
+            ) : (
+              <PanelLeftOpen className="h-3.5 w-3.5 text-slate-500" />
+            )}
+            <span>目录</span>
+            {headings.length > 0 && (
+              <span className="rounded bg-slate-100 px-1 text-[11px] text-slate-500">
+                {headings.length}
+              </span>
+            )}
+          </button>
+          {activeHeadingId && (
+            <span className="hidden max-w-[260px] truncate text-slate-400 sm:inline">
+              § {headings.find((h) => h.id === activeHeadingId)?.text ?? activeHeadingId}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <span className="tabular-nums text-slate-500">{scrollPercent}%</span>
+          <button
+            type="button"
+            onClick={() => setLocalReloadTick((t) => t + 1)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+            title="从磁盘重新读取最新内容"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>刷新</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main body: TOC + Scrollable Markdown canvas */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {showTocSidebar && (
+          <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/80 bg-white/85">
+            <div className="flex items-center gap-1.5 border-b border-slate-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+              <ListTree className="h-3.5 w-3.5 text-indigo-500" />
+              <span>文档大纲</span>
+            </div>
+            <nav className="flex-1 space-y-0.5 overflow-y-auto p-2">
+              {headings.map((h) => {
+                const isActive = h.id === activeHeadingId;
+                const indentClass =
+                  h.level === 1
+                    ? 'pl-2 font-medium'
+                    : h.level === 2
+                      ? 'pl-4'
+                      : h.level === 3
+                        ? 'pl-6 text-[12px]'
+                        : 'pl-8 text-[12px]';
+                return (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() =>
+                      scrollToAnchor({ type: 'heading', headingId: h.id, headingText: h.text }, true)
+                    }
+                    className={`block w-full truncate rounded-md py-1.5 pr-2 text-left text-xs transition ${indentClass} ${
+                      isActive
+                        ? 'bg-indigo-50 font-medium text-indigo-700'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                    title={h.text}
+                  >
+                    {h.text}
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        )}
+
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className="min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8"
+        >
+          {loading ? (
+            <div className="flex h-64 flex-col items-center justify-center gap-2 text-sm text-slate-500">
+              <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
+              <span>正在加载 Markdown 文档...</span>
+            </div>
+          ) : error ? (
+            <div className="mx-auto mt-10 max-w-md rounded-xl border border-rose-200 bg-white p-5 text-center shadow-xs">
+              <AlertCircle className="mx-auto mb-2 h-8 w-8 text-rose-500" />
+              <div className="text-sm font-medium text-slate-800">读取 Markdown 文档失败</div>
+              <p className="mt-1 text-xs text-slate-500">{error}</p>
+              <button
+                type="button"
+                onClick={() => setLocalReloadTick((t) => t + 1)}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重试
+              </button>
+            </div>
+          ) : !content.trim() ? (
+            <div className="flex h-64 flex-col items-center justify-center gap-2 text-sm text-slate-400">
+              <BookOpen className="h-7 w-7 text-slate-300" />
+              <span>该 Markdown 文档当前为空</span>
+            </div>
+          ) : (
+            <article
+              ref={contentRef}
+              onClick={handleContentClick}
+              onMouseUp={handleMouseUp}
+              className="md-prose mx-auto max-w-3xl rounded-xl border border-slate-200/80 bg-white px-7 py-8 shadow-xs sm:px-10 sm:py-10"
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

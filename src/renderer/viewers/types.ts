@@ -1,0 +1,30 @@
+import type { DocumentRecord, NoteAnchor, ProgressType, ReadingProgress } from '@shared/types';
+
+export interface ViewerProgressUpdate {
+  progressType: ProgressType;
+  progress: ReadingProgress;
+  /** True when triggered by explicit user interaction (scroll, page turn, jump) rather than initial restore. */
+  userInteracted: boolean;
+}
+
+export interface ViewerFocusRequest {
+  anchor: NoteAnchor;
+  /** Monotonic counter so clicking the same anchor twice still scrolls to it. */
+  nonce: number;
+}
+
+export interface ViewerCommonProps {
+  doc: DocumentRecord;
+  /** Increment to force re-reading the document content from disk. */
+  reloadVersion?: number;
+  /** Jump/focus target requested either on initial open or from a note anchor click. */
+  focusRequest?: ViewerFocusRequest | null;
+  /** Compact layout hint when rendered in a narrow split pane. */
+  isSplitView?: boolean;
+  /** Called whenever reading position changes. */
+  onProgressChange?: (update: ViewerProgressUpdate) => void;
+  /** Called when the user selects text inside the viewer (useful for notes & AI Q&A). */
+  onSelectionChange?: (selectedText: string) => void;
+  /** Called when the viewer encounters a read/render error (e.g. missing file on disk). */
+  onReadError?: (message: string) => void;
+}
