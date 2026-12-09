@@ -6,13 +6,12 @@ import {
   BookMarked,
   ChevronLeft,
   ChevronRight,
-  Columns2,
+  FileText,
   Loader2,
-  Maximize2,
-  PanelLeftClose,
-  PanelLeftOpen,
+  MoveHorizontal,
   RefreshCw,
   Rows3,
+  X,
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
@@ -25,6 +24,174 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 ).toString();
 
 type PdfViewMode = 'continuous' | 'single';
+
+interface PdfInlineControlsProps {
+  outlineCount: number;
+  outlineOpen: boolean;
+  currentPage: number;
+  totalPages: number;
+  pageInput: string;
+  scale: number;
+  viewMode: PdfViewMode;
+  isSplitView: boolean;
+  onToggleOutline: () => void;
+  onPrevPage: () => void;
+  onNextPage: () => void;
+  onPageInputChange: (val: string) => void;
+  onPageInputCommit: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  onZoomIn: () => void;
+  onFitWidth: () => void;
+  onToggleViewMode: () => void;
+}
+
+function PdfInlineControls({
+  outlineCount,
+  outlineOpen,
+  currentPage,
+  totalPages,
+  pageInput,
+  scale,
+  viewMode,
+  isSplitView,
+  onToggleOutline,
+  onPrevPage,
+  onNextPage,
+  onPageInputChange,
+  onPageInputCommit,
+  onZoomOut,
+  onZoomReset,
+  onZoomIn,
+  onFitWidth,
+  onToggleViewMode
+}: PdfInlineControlsProps) {
+  const showActiveOutline = outlineOpen && outlineCount > 0;
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      {/* Bookmark / Outline Toggle */}
+      <button
+        type="button"
+        onClick={onToggleOutline}
+        disabled={outlineCount === 0}
+        className={`inline-flex h-6 items-center justify-center rounded-md border px-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+          showActiveOutline
+            ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+        }`}
+        title={
+          outlineCount > 0
+            ? showActiveOutline
+              ? '收起 PDF 书签大纲'
+              : `展开 PDF 书签大纲 (${outlineCount})`
+            : '该 PDF 无内置书签大纲'
+        }
+      >
+        <BookMarked className="h-3.5 w-3.5" />
+      </button>
+
+      {/* Page Navigation Pill */}
+      <div className="inline-flex h-6 items-center rounded-md border border-slate-200 bg-slate-50/70 px-0.5">
+        <button
+          type="button"
+          onClick={onPrevPage}
+          disabled={currentPage <= 1 || totalPages <= 0}
+          className="rounded p-0.5 text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:opacity-35"
+          title="上一页"
+        >
+          <ChevronLeft className="h-3 w-3" />
+        </button>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onPageInputCommit();
+          }}
+          className="flex items-center"
+        >
+          <input
+            type="text"
+            inputMode="numeric"
+            aria-label="当前页码"
+            value={pageInput}
+            onChange={(e) => onPageInputChange(e.target.value.replace(/[^\d]/g, ''))}
+            onBlur={onPageInputCommit}
+            className="h-5 w-7 rounded bg-transparent text-center text-[11px] font-medium tabular-nums text-slate-800 focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+          />
+          <span className="pr-1 text-[11px] tabular-nums text-slate-400">
+            /{totalPages || '-'}
+          </span>
+        </form>
+        <button
+          type="button"
+          onClick={onNextPage}
+          disabled={currentPage >= totalPages || totalPages <= 0}
+          className="rounded p-0.5 text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:opacity-35"
+          title="下一页"
+        >
+          <ChevronRight className="h-3 w-3" />
+        </button>
+      </div>
+
+      {/* Zoom Controls Pill */}
+      <div className="inline-flex h-6 items-center rounded-md border border-slate-200 bg-slate-50/70 px-0.5">
+        <button
+          type="button"
+          onClick={onZoomOut}
+          disabled={scale <= 0.5}
+          className="rounded p-0.5 text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:opacity-35"
+          title="缩小"
+        >
+          <ZoomOut className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          onClick={onZoomReset}
+          className="min-w-[34px] rounded px-0.5 text-center text-[11px] font-medium tabular-nums text-slate-700 transition hover:bg-white"
+          title="重置为 100%"
+        >
+          {Math.round(scale * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={onZoomIn}
+          disabled={scale >= 3}
+          className="rounded p-0.5 text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:opacity-35"
+          title="放大"
+        >
+          <ZoomIn className="h-3 w-3" />
+        </button>
+      </div>
+
+      {/* Fit Width */}
+      <button
+        type="button"
+        onClick={onFitWidth}
+        className="inline-flex h-6 items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+        title="适应窗口宽度"
+      >
+        <MoveHorizontal className="h-3 w-3 shrink-0" />
+        {!isSplitView && <span className="hidden lg:inline">适宽</span>}
+      </button>
+
+      {/* Continuous / Single Page Toggle */}
+      <button
+        type="button"
+        onClick={onToggleViewMode}
+        className="inline-flex h-6 items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+        title={viewMode === 'continuous' ? '当前：连续滚动（点击切换单页模式）' : '当前：单页翻页（点击切换连续模式）'}
+      >
+        {viewMode === 'continuous' ? (
+          <Rows3 className="h-3 w-3 shrink-0 text-indigo-600" />
+        ) : (
+          <FileText className="h-3 w-3 shrink-0 text-indigo-600" />
+        )}
+        {!isSplitView && (
+          <span className="hidden lg:inline">{viewMode === 'continuous' ? '连续' : '单页'}</span>
+        )}
+      </button>
+    </div>
+  );
+}
 
 interface PdfOutlineNode {
   id: string;
@@ -321,7 +488,8 @@ export function PdfViewer({
   focusRequest,
   isSplitView = false,
   onProgressChange,
-  onReadError
+  onReadError,
+  onToolbarSlotsChange
 }: ViewerCommonProps) {
   const initialZoom =
     typeof doc.progress.zoom === 'number' && doc.progress.zoom >= 0.5 && doc.progress.zoom <= 3
@@ -359,6 +527,8 @@ export function PdfViewer({
   onProgressChangeRef.current = onProgressChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
+  const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
+  onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
 
   const registerPageRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
     if (el) {
@@ -451,14 +621,13 @@ export function PdfViewer({
           // keep default letter ratio
         }
 
-        // Load native PDF outline/bookmarks
+        // Load native PDF outline/bookmarks (default collapsed so viewport stays clean)
         try {
           const rawOutline = (await documentProxy.getOutline()) as RawOutlineItem[] | null;
           if (!cancelled && rawOutline && rawOutline.length > 0) {
             const parsed = await buildOutlineTree(documentProxy, rawOutline);
             if (!cancelled) {
               setOutline(parsed);
-              setOutlineOpen(!isSplitView);
             }
           }
         } catch {
@@ -562,27 +731,87 @@ export function PdfViewer({
     };
   }, []);
 
-  const applyZoom = (nextZoom: number) => {
-    const clamped = Math.min(3, Math.max(0.5, Math.round(nextZoom * 100) / 100));
-    setScale(clamped);
-    emitProgress(currentPageRef.current, totalPagesRef.current, clamped, true);
-  };
+  const applyZoom = useCallback(
+    (nextZoom: number) => {
+      const clamped = Math.min(3, Math.max(0.5, Math.round(nextZoom * 100) / 100));
+      setScale(clamped);
+      emitProgress(currentPageRef.current, totalPagesRef.current, clamped, true);
+    },
+    [emitProgress]
+  );
 
-  const handleFitWidth = () => {
+  const handleFitWidth = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container || basePageSize.width <= 0) return;
     const available = Math.max(240, container.clientWidth - 48);
     applyZoom(available / basePageSize.width);
-  };
+  }, [applyZoom, basePageSize.width]);
 
-  const handlePageInputCommit = () => {
+  const handlePageInputCommit = useCallback(() => {
     const parsed = Number.parseInt(pageInput, 10);
     if (Number.isFinite(parsed) && totalPages > 0) {
       jumpToPage(parsed, true, true);
     } else {
       setPageInput(String(currentPage));
     }
-  };
+  }, [currentPage, jumpToPage, pageInput, totalPages]);
+
+  const handleToggleOutline = useCallback(() => {
+    setOutlineOpen((v) => !v);
+  }, []);
+
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode((prev) => (prev === 'continuous' ? 'single' : 'continuous'));
+  }, []);
+
+  // Register PDF inline controls into the single-row 36px ReaderToolbar
+  useEffect(() => {
+    onToolbarSlotsChangeRef.current?.({
+      inlineControls: (
+        <PdfInlineControls
+          outlineCount={outline.length}
+          outlineOpen={outlineOpen}
+          currentPage={currentPage}
+          totalPages={totalPages}
+          pageInput={pageInput}
+          scale={scale}
+          viewMode={viewMode}
+          isSplitView={isSplitView}
+          onToggleOutline={handleToggleOutline}
+          onPrevPage={() => jumpToPage(currentPage - 1)}
+          onNextPage={() => jumpToPage(currentPage + 1)}
+          onPageInputChange={setPageInput}
+          onPageInputCommit={handlePageInputCommit}
+          onZoomOut={() => applyZoom(scale - 0.15)}
+          onZoomReset={() => applyZoom(1)}
+          onZoomIn={() => applyZoom(scale + 0.15)}
+          onFitWidth={handleFitWidth}
+          onToggleViewMode={handleToggleViewMode}
+        />
+      )
+    });
+  }, [
+    outline.length,
+    outlineOpen,
+    currentPage,
+    totalPages,
+    pageInput,
+    scale,
+    viewMode,
+    isSplitView,
+    handleToggleOutline,
+    jumpToPage,
+    handlePageInputCommit,
+    applyZoom,
+    handleFitWidth,
+    handleToggleViewMode
+  ]);
+
+  useEffect(() => {
+    return () => {
+      onToolbarSlotsChangeRef.current?.(null);
+    };
+  }, []);
 
   const showOutlineSidebar = outlineOpen && outline.length > 0;
   const pageNumbers =
@@ -594,152 +823,23 @@ export function PdfViewer({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-slate-100/80">
-      {/* Compact PDF controls bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-600">
-        {/* Left: Outline toggle & View mode */}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setOutlineOpen((v) => !v)}
-            disabled={outline.length === 0}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-            title={outline.length > 0 ? '切换 PDF 书签大纲' : '该 PDF 无内置书签大纲'}
-          >
-            {showOutlineSidebar ? (
-              <PanelLeftClose className="h-3.5 w-3.5 text-slate-500" />
-            ) : (
-              <PanelLeftOpen className="h-3.5 w-3.5 text-slate-500" />
-            )}
-            <span>书签</span>
-          </button>
-
-          <div className="inline-flex overflow-hidden rounded-md border border-slate-200 bg-slate-50 p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode('continuous')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
-                viewMode === 'continuous'
-                  ? 'bg-white text-indigo-700 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="连续滚动模式"
-            >
-              <Rows3 className="h-3 w-3" />
-              <span>连续</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('single')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
-                viewMode === 'single'
-                  ? 'bg-white text-indigo-700 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="单页翻页模式"
-            >
-              <Columns2 className="h-3 w-3" />
-              <span>单页</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Center: Page navigation */}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => jumpToPage(currentPage - 1)}
-            disabled={currentPage <= 1 || totalPages <= 0}
-            className="rounded-md border border-slate-200 bg-white p-1 text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
-            title="上一页"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handlePageInputCommit();
-            }}
-            className="flex items-center gap-1"
-          >
-            <input
-              type="text"
-              inputMode="numeric"
-              aria-label="当前页码"
-              value={pageInput}
-              onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ''))}
-              onBlur={handlePageInputCommit}
-              className="w-11 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-slate-800 focus:border-indigo-400 focus:bg-white focus:outline-none"
-            />
-            <span className="tabular-nums text-slate-400">/ {totalPages || '-'}</span>
-          </form>
-
-          <button
-            type="button"
-            onClick={() => jumpToPage(currentPage + 1)}
-            disabled={currentPage >= totalPages || totalPages <= 0}
-            className="rounded-md border border-slate-200 bg-white p-1 text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
-            title="下一页"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {/* Right: Zoom controls & reload */}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => applyZoom(scale - 0.15)}
-            disabled={scale <= 0.5}
-            className="rounded-md border border-slate-200 bg-white p-1 text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
-            title="缩小"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => applyZoom(1)}
-            className="min-w-[48px] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-center text-xs font-medium tabular-nums text-slate-700 transition hover:bg-slate-50"
-            title="重置为 100%"
-          >
-            {Math.round(scale * 100)}%
-          </button>
-          <button
-            type="button"
-            onClick={() => applyZoom(scale + 0.15)}
-            disabled={scale >= 3}
-            className="rounded-md border border-slate-200 bg-white p-1 text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
-            title="放大"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleFitWidth}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
-            title="适应窗口宽度"
-          >
-            <Maximize2 className="h-3 w-3" />
-            <span className="hidden sm:inline">适宽</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setLocalReloadTick((t) => t + 1)}
-            className="rounded-md border border-slate-200 bg-white p-1 text-slate-600 transition hover:bg-slate-50"
-            title="重新读取 PDF 文件"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
-
       {/* Main body: Outline + PDF viewport */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {showOutlineSidebar && (
           <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/80 bg-white/95">
-            <div className="flex items-center gap-1.5 border-b border-slate-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
-              <BookMarked className="h-3.5 w-3.5 text-indigo-500" />
-              <span>PDF 书签</span>
+            <div className="flex items-center justify-between gap-1.5 border-b border-slate-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+              <span className="inline-flex items-center gap-1.5">
+                <BookMarked className="h-3.5 w-3.5 text-indigo-500" />
+                <span>PDF 书签</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleToggleOutline}
+                className="rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                title="收起 PDF 书签大纲"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
             <div className="flex-1 overflow-y-auto p-2">
               <OutlineList

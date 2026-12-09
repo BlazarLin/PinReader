@@ -16,6 +16,110 @@ interface HtmlAnchorItem {
   label: string;
 }
 
+interface HtmlOverflowMenuSectionProps {
+  anchors: HtmlAnchorItem[];
+  pageTitle: string;
+  scrollPercent: number | null;
+  crossOriginLimited: boolean;
+  onJumpAnchor: (headingId: string) => void;
+  onCloseMenu: () => void;
+}
+
+function HtmlOverflowMenuSection({
+  anchors,
+  pageTitle,
+  scrollPercent,
+  crossOriginLimited,
+  onJumpAnchor,
+  onCloseMenu
+}: HtmlOverflowMenuSectionProps) {
+  const [hashInput, setHashInput] = useState<string>('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = hashInput.trim().replace(/^#/, '');
+    if (!cleaned) return;
+    onJumpAnchor(cleaned);
+    setHashInput('');
+    onCloseMenu();
+  };
+
+  return (
+    <div className="space-y-2 px-2.5 py-2">
+      <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+        HTML 视图
+      </div>
+
+      {anchors.length > 0 && (
+        <div className="flex items-center gap-1.5">
+          <Hash className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <select
+            aria-label="页内锚点跳转"
+            defaultValue=""
+            onChange={(e) => {
+              if (e.target.value) {
+                onJumpAnchor(e.target.value);
+                onCloseMenu();
+              }
+            }}
+            className="h-7 min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-xs text-slate-700 focus:border-indigo-400 focus:bg-white focus:outline-none"
+          >
+            <option value="">选择页内锚点 ({anchors.length})</option>
+            {anchors.map((a) => (
+              <option key={a.id} value={a.id}>
+                #{a.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
+        <Hash className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <input
+          type="text"
+          value={hashInput}
+          onChange={(e) => setHashInput(e.target.value)}
+          placeholder="输入锚点 ID 回车跳转"
+          className="h-7 min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!hashInput.trim()}
+          className="h-7 shrink-0 rounded-md bg-slate-800 px-2 text-[11px] font-medium text-white transition hover:bg-slate-900 disabled:opacity-40"
+        >
+          跳转
+        </button>
+      </form>
+
+      <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-2 text-[11px] text-emerald-800">
+        <div className="flex items-center justify-between gap-2 font-medium">
+          <span className="inline-flex items-center gap-1">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+            <span>沙箱隔离运行</span>
+          </span>
+          {scrollPercent !== null && !crossOriginLimited ? (
+            <span className="tabular-nums text-emerald-700">{scrollPercent}%</span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700/80">
+              <Globe className="h-3 w-3" />
+              <span>独立源视图</span>
+            </span>
+          )}
+        </div>
+        <p className="mt-1 text-[10px] leading-relaxed text-emerald-700/85">
+          运行于独立 local-doc:// 沙箱源，安全支持同目录相对 CSS/JS/图片资源。
+        </p>
+        {pageTitle && (
+          <p className="mt-1 truncate text-[10px] text-emerald-700/75" title={pageTitle}>
+            页面标题：{pageTitle}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function getFileBasename(filePath: string): string {
   const normalized = filePath.replace(/\\/g, '/');
   const idx = normalized.lastIndexOf('/');
@@ -33,7 +137,8 @@ export function HtmlViewer({
   focusRequest,
   onProgressChange,
   onSelectionChange,
-  onReadError
+  onReadError,
+  onToolbarSlotsChange
 }: ViewerCommonProps) {
   const [baseUrl, setBaseUrl] = useState<string>(() =>
     buildFallbackProtocolUrl(doc.id, doc.filePath)
@@ -42,7 +147,6 @@ export function HtmlViewer({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [localReloadTick, setLocalReloadTick] = useState<number>(0);
   const [anchors, setAnchors] = useState<HtmlAnchorItem[]>([]);
-  const [hashInput, setHashInput] = useState<string>('');
   const [pageTitle, setPageTitle] = useState<string>('');
   const [scrollPercent, setScrollPercent] = useState<number | null>(
     typeof doc.progress.percent === 'number' ? doc.progress.percent : null
@@ -59,6 +163,8 @@ export function HtmlViewer({
   onSelectionChangeRef.current = onSelectionChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
+  const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
+  onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
 
   // Fetch canonical protocolUrl from main process (verifies readability as well)
   useEffect(() => {
@@ -279,154 +385,79 @@ export function HtmlViewer({
     }
   }, [detachIframeListeners, doc.progress.percent, doc.progress.scrollTop, focusRequest, jumpToAnchorInIframe]);
 
-  const handleHashJumpSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = hashInput.trim().replace(/^#/, '');
-    if (!cleaned) return;
-    jumpToAnchorInIframe(cleaned);
-  };
-
   const handleOpenInBrowser = () => {
     void api.system.openExternal(doc.filePath);
   };
 
+  // Register HTML overflow menu items (anchor jump + sandbox status) into ReaderToolbar
+  useEffect(() => {
+    onToolbarSlotsChangeRef.current?.({
+      extraMenuContent: ({ closeMenu }) => (
+        <HtmlOverflowMenuSection
+          anchors={anchors}
+          pageTitle={pageTitle}
+          scrollPercent={scrollPercent}
+          crossOriginLimited={crossOriginLimited}
+          onJumpAnchor={(headingId) => jumpToAnchorInIframe(headingId)}
+          onCloseMenu={closeMenu}
+        />
+      )
+    });
+  }, [anchors, pageTitle, scrollPercent, crossOriginLimited, jumpToAnchorInIframe]);
+
+  useEffect(() => {
+    return () => {
+      onToolbarSlotsChangeRef.current?.(null);
+    };
+  }, []);
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50">
-      {/* Compact HTML viewer action bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-600">
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setLocalReloadTick((t) => t + 1)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 transition hover:bg-slate-50"
-            title="重新加载 HTML 页面"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${!iframeReady && !loadError ? 'animate-spin' : ''}`} />
-            <span>重载</span>
-          </button>
-
-          <span
-            className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"
-            title="页面运行于 local-doc:// 沙箱隔离源中，允许加载同目录相对 CSS/JS/图片资源"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>沙箱隔离</span>
-          </span>
-
-          {anchors.length > 0 ? (
-            <div className="flex items-center gap-1">
-              <Hash className="h-3.5 w-3.5 text-slate-400" />
-              <select
-                aria-label="页内锚点跳转"
-                defaultValue=""
-                onChange={(e) => {
-                  if (e.target.value) {
-                    jumpToAnchorInIframe(e.target.value);
-                  }
-                }}
-                className="max-w-[180px] rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700 focus:border-indigo-400 focus:outline-none"
+    <div className="relative h-full min-h-0 w-full bg-white">
+      {loadError ? (
+        <div className="flex h-full items-center justify-center bg-slate-50 p-6">
+          <div className="max-w-md rounded-xl border border-rose-200 bg-white p-5 text-center shadow-xs">
+            <AlertCircle className="mx-auto mb-2 h-8 w-8 text-rose-500" />
+            <div className="text-sm font-medium text-slate-800">无法加载 HTML 页面</div>
+            <p className="mt-1 text-xs text-slate-500">{loadError}</p>
+            <div className="mt-3 flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLocalReloadTick((t) => t + 1)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
               >
-                <option value="">页内锚点 ({anchors.length})</option>
-                {anchors.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    #{a.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <form onSubmit={handleHashJumpSubmit} className="hidden items-center gap-1 sm:flex">
-              <Hash className="h-3.5 w-3.5 text-slate-400" />
-              <input
-                type="text"
-                value={hashInput}
-                onChange={(e) => setHashInput(e.target.value)}
-                placeholder="锚点 ID 跳转"
-                className="w-28 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
-              />
-            </form>
-          )}
-
-          {pageTitle && (
-            <span className="hidden max-w-[200px] truncate text-slate-400 lg:inline" title={pageTitle}>
-              {pageTitle}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {scrollPercent !== null && !crossOriginLimited ? (
-            <span className="tabular-nums text-slate-500">{scrollPercent}%</span>
-          ) : (
-            <span
-              className="hidden items-center gap-1 text-[11px] text-slate-400 md:inline-flex"
-              title="HTML 运行在独立 local-doc:// 源下，已启用跨源隔离保护"
-            >
-              <Globe className="h-3 w-3" />
-              <span>独立源视图</span>
-            </span>
-          )}
-
-          <button
-            type="button"
-            onClick={handleOpenInBrowser}
-            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 font-medium text-indigo-700 transition hover:bg-indigo-100"
-            title="使用系统默认浏览器打开完整网页"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            <span>在系统默认浏览器中打开</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Sandboxed iframe container */}
-      <div className="relative min-h-0 flex-1 bg-white">
-        {loadError ? (
-          <div className="flex h-full items-center justify-center p-6">
-            <div className="max-w-md rounded-xl border border-rose-200 bg-white p-5 text-center shadow-xs">
-              <AlertCircle className="mx-auto mb-2 h-8 w-8 text-rose-500" />
-              <div className="text-sm font-medium text-slate-800">无法加载 HTML 页面</div>
-              <p className="mt-1 text-xs text-slate-500">{loadError}</p>
-              <div className="mt-3 flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setLocalReloadTick((t) => t + 1)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  重试
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenInBrowser}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  外部浏览器打开
-                </button>
-              </div>
+                <RefreshCw className="h-3.5 w-3.5" />
+                重试
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenInBrowser}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                外部浏览器打开
+              </button>
             </div>
           </div>
-        ) : (
-          <>
-            {!iframeReady && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/85 text-sm text-slate-500">
-                <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
-                <span>正在沙箱中渲染 HTML 文档...</span>
-              </div>
-            )}
-            <iframe
-              key={`${doc.id}-${reloadVersion}-${localReloadTick}`}
-              ref={iframeRef}
-              src={iframeSrc}
-              title={doc.title}
-              sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
-              onLoad={handleIframeLoad}
-              className="h-full w-full border-0 bg-white"
-            />
-          </>
-        )}
-      </div>
+        </div>
+      ) : (
+        <>
+          {!iframeReady && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/85 text-sm text-slate-500">
+              <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
+              <span>正在沙箱中渲染 HTML 文档...</span>
+            </div>
+          )}
+          <iframe
+            key={`${doc.id}-${reloadVersion}-${localReloadTick}`}
+            ref={iframeRef}
+            src={iframeSrc}
+            title={doc.title}
+            sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+            onLoad={handleIframeLoad}
+            className="h-full w-full border-0 bg-white"
+          />
+        </>
+      )}
     </div>
   );
 }

@@ -8,9 +8,8 @@ import {
   BookOpen,
   ListTree,
   Loader2,
-  PanelLeftClose,
-  PanelLeftOpen,
-  RefreshCw
+  RefreshCw,
+  X
 } from 'lucide-react';
 import { api } from '@renderer/lib/api';
 import type { NoteAnchor } from '@shared/types';
@@ -21,6 +20,74 @@ interface TocHeading {
   id: string;
   text: string;
   level: number;
+}
+
+const MD_TOC_STORAGE_KEY = 'fm:md-toc-open';
+
+function readStoredTocPreference(): boolean {
+  try {
+    return window.localStorage.getItem(MD_TOC_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+interface MarkdownInlineControlsProps {
+  headingCount: number;
+  tocOpen: boolean;
+  scrollPercent: number;
+  isSplitView: boolean;
+  onToggleToc: () => void;
+}
+
+function MarkdownInlineControls({
+  headingCount,
+  tocOpen,
+  scrollPercent,
+  isSplitView,
+  onToggleToc
+}: MarkdownInlineControlsProps) {
+  const showActive = tocOpen && headingCount > 0;
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <button
+        type="button"
+        onClick={onToggleToc}
+        disabled={headingCount === 0}
+        className={`inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
+          showActive
+            ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+        }`}
+        title={
+          headingCount === 0
+            ? '当前文档无目录标题'
+            : showActive
+              ? '收起目录大纲'
+              : '展开目录大纲'
+        }
+      >
+        <ListTree className="h-3.5 w-3.5 shrink-0" />
+        {!isSplitView && <span>目录</span>}
+        {headingCount > 0 && (
+          <span
+            className={`rounded px-1 text-[10px] leading-tight tabular-nums ${
+              showActive ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-500'
+            }`}
+          >
+            {headingCount}
+          </span>
+        )}
+      </button>
+
+      <span
+        className="min-w-[30px] text-right text-[11px] font-medium tabular-nums text-slate-400"
+        title="当前阅读进度"
+      >
+        {scrollPercent}%
+      </span>
+    </div>
+  );
 }
 
 let mermaidInitialized = false;
@@ -228,13 +295,16 @@ export function MarkdownViewer({
   isSplitView = false,
   onProgressChange,
   onSelectionChange,
-  onReadError
+  onReadError,
+  onToolbarSlotsChange
 }: ViewerCommonProps) {
   const [content, setContent] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [localReloadTick, setLocalReloadTick] = useState<number>(0);
-  const [tocOpen, setTocOpen] = useState<boolean>(!isSplitView);
+  const [tocOpen, setTocOpen] = useState<boolean>(() =>
+    isSplitView ? false : readStoredTocPreference()
+  );
   const [activeHeadingId, setActiveHeadingId] = useState<string>('');
   const [scrollPercent, setScrollPercent] = useState<number>(doc.progress.percent ?? 0);
 
@@ -250,6 +320,29 @@ export function MarkdownViewer({
   onSelectionChangeRef.current = onSelectionChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
+  const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
+  onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
+
+  // Collapse TOC automatically when entering split view to protect reading width
+  useEffect(() => {
+    if (isSplitView) {
+      setTocOpen(false);
+    }
+  }, [isSplitView]);
+
+  const handleToggleToc = useCallback(() => {
+    setTocOpen((prev) => {
+      const next = !prev;
+      if (!isSplitView) {
+        try {
+          window.localStorage.setItem(MD_TOC_STORAGE_KEY, next ? '1' : '0');
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return next;
+    });
+  }, [isSplitView]);
 
   // Read markdown text from disk via IPC
   useEffect(() => {
@@ -529,60 +622,48 @@ export function MarkdownViewer({
     onSelectionChangeRef.current?.(sel);
   }, []);
 
+  // Register Markdown inline controls (TOC toggle + reading percent) into ReaderToolbar
+  useEffect(() => {
+    onToolbarSlotsChangeRef.current?.({
+      inlineControls: (
+        <MarkdownInlineControls
+          headingCount={headings.length}
+          tocOpen={tocOpen}
+          scrollPercent={scrollPercent}
+          isSplitView={isSplitView}
+          onToggleToc={handleToggleToc}
+        />
+      )
+    });
+  }, [headings.length, tocOpen, scrollPercent, isSplitView, handleToggleToc]);
+
+  useEffect(() => {
+    return () => {
+      onToolbarSlotsChangeRef.current?.(null);
+    };
+  }, []);
+
   const showTocSidebar = tocOpen && headings.length > 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-slate-50/70">
-      {/* Compact Markdown sub-toolbar */}
-      <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/90 px-3 py-1.5 text-xs text-slate-600">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTocOpen((v) => !v)}
-            disabled={headings.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-            title={showTocSidebar ? '收起目录大纲' : '展开目录大纲'}
-          >
-            {showTocSidebar ? (
-              <PanelLeftClose className="h-3.5 w-3.5 text-slate-500" />
-            ) : (
-              <PanelLeftOpen className="h-3.5 w-3.5 text-slate-500" />
-            )}
-            <span>目录</span>
-            {headings.length > 0 && (
-              <span className="rounded bg-slate-100 px-1 text-[11px] text-slate-500">
-                {headings.length}
-              </span>
-            )}
-          </button>
-          {activeHeadingId && (
-            <span className="hidden max-w-[260px] truncate text-slate-400 sm:inline">
-              § {headings.find((h) => h.id === activeHeadingId)?.text ?? activeHeadingId}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <span className="tabular-nums text-slate-500">{scrollPercent}%</span>
-          <button
-            type="button"
-            onClick={() => setLocalReloadTick((t) => t + 1)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
-            title="从磁盘重新读取最新内容"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
-          </button>
-        </div>
-      </div>
-
       {/* Main body: TOC + Scrollable Markdown canvas */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {showTocSidebar && (
           <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/80 bg-white/85">
-            <div className="flex items-center gap-1.5 border-b border-slate-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
-              <ListTree className="h-3.5 w-3.5 text-indigo-500" />
-              <span>文档大纲</span>
+            <div className="flex items-center justify-between gap-1.5 border-b border-slate-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+              <span className="inline-flex items-center gap-1.5">
+                <ListTree className="h-3.5 w-3.5 text-indigo-500" />
+                <span>文档大纲</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleToggleToc}
+                className="rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                title="收起目录大纲"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
             <nav className="flex-1 space-y-0.5 overflow-y-auto p-2">
               {headings.map((h) => {

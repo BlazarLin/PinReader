@@ -1,20 +1,19 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ArchiveRestore,
   Check,
+  CheckCircle2,
   Columns2,
   Copy,
   ExternalLink,
   FileCode2,
   FolderOpen,
-  GitCompareArrows,
-  Link2,
   Loader2,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
+  PanelRight,
   RefreshCw,
-  Sparkles,
-  StickyNote,
   X
 } from 'lucide-react';
 import type {
@@ -24,6 +23,7 @@ import type {
   DocumentStatus
 } from '@shared/types';
 import { api } from '@renderer/lib/api';
+import type { ViewerToolbarSlots } from '@renderer/viewers/types';
 
 export type DrawerTab = 'notes' | 'links' | 'snapshots' | 'ai';
 
@@ -32,8 +32,9 @@ export interface ReaderToolbarProps {
   isSplitView?: boolean;
   focusMode: boolean;
   activeDrawerTab: DrawerTab | null;
+  viewerSlots?: ViewerToolbarSlots | null;
   onToggleFocusMode: () => void;
-  onToggleDrawerTab: (tab: DrawerTab) => void;
+  onToggleDrawer: () => void;
   onRefreshContent: () => void;
   onDocumentUpdated?: (doc: DocumentRecord) => void;
   onRequestSplit?: (docId: string) => void;
@@ -62,24 +63,14 @@ const STATUS_OPTIONS: Array<{ value: DocumentStatus; label: string; pillClass: s
   { value: 'archived', label: '已归档', pillClass: 'border-slate-200 bg-slate-100 text-slate-600' }
 ];
 
-const DRAWER_BUTTONS: Array<{
-  tab: DrawerTab;
-  label: string;
-  icon: typeof StickyNote;
-}> = [
-  { tab: 'notes', label: '笔记', icon: StickyNote },
-  { tab: 'links', label: '关联', icon: Link2 },
-  { tab: 'snapshots', label: '快照', icon: GitCompareArrows },
-  { tab: 'ai', label: 'AI', icon: Sparkles }
-];
-
 export function ReaderToolbar({
   doc,
   isSplitView = false,
   focusMode,
   activeDrawerTab,
+  viewerSlots,
   onToggleFocusMode,
-  onToggleDrawerTab,
+  onToggleDrawer,
   onRefreshContent,
   onDocumentUpdated,
   onRequestSplit,
@@ -87,10 +78,34 @@ export function ReaderToolbar({
 }: ReaderToolbarProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<boolean>(false);
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
 
   const typeMeta = FILE_TYPE_META[doc.fileType];
   const currentStatusMeta =
     STATUS_OPTIONS.find((s) => s.value === doc.status) ?? STATUS_OPTIONS[0];
+
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false);
+  }, []);
+
+  // Close overflow menu when switching document
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [doc.id]);
+
+  // Close overflow menu on Escape before global handlers consume it
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [menuOpen]);
 
   const handleCategoryChange = async (category: DocumentCategory) => {
     setBusyAction('category');
@@ -137,239 +152,298 @@ export function ReaderToolbar({
       if (updated) {
         onDocumentUpdated?.(updated);
       }
+      setMenuOpen(false);
     } finally {
       setBusyAction(null);
     }
   };
 
+  const extraMenuNode = viewerSlots?.extraMenuContent
+    ? viewerSlots.extraMenuContent({ closeMenu })
+    : null;
+
   return (
-    <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-slate-200 bg-white px-3 py-2 shadow-2xs">
-      {/* Group 1: Format badge + Title (isolated so selects/actions can never crush or overlap it) */}
-      <div
-        className={`flex items-center gap-2 overflow-hidden ${
-          isSplitView ? 'min-w-0 basis-full' : 'min-w-[200px] flex-1'
-        }`}
-      >
+    <header
+      className={`relative z-30 flex h-9 min-h-9 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200 bg-white py-1 shadow-2xs ${
+        isSplitView ? 'px-2' : 'px-2.5'
+      }`}
+    >
+      {/* Left: Format badge + Single-line truncated title (full path on hover tooltip) */}
+      <div className="flex min-w-[56px] flex-1 items-center gap-1.5 overflow-hidden">
         <span
-          className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold tracking-wide ${typeMeta.className}`}
+          className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-wide ${typeMeta.className}`}
         >
           {typeMeta.label}
         </span>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <h2
-              className="truncate text-sm font-semibold text-slate-900"
-              title={`${doc.title}\n${doc.filePath}`}
-            >
-              {doc.title}
-            </h2>
-            {doc.storageMode === 'managed' && (
-              <span
-                className="hidden shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 sm:inline"
-                title="已收纳至工作台本地托管库"
-              >
-                托管
-              </span>
-            )}
-          </div>
-          {!focusMode && !isSplitView && (
-            <p className="truncate text-[11px] text-slate-400" title={doc.filePath}>
-              {doc.filePath}
-            </p>
-          )}
-        </div>
+        <h2
+          className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight text-slate-900"
+          title={`${doc.title}\n${doc.filePath}`}
+        >
+          {doc.title}
+        </h2>
 
-        {isSplitView && onClosePane && (
-          <button
-            type="button"
-            onClick={onClosePane}
-            className="shrink-0 rounded-md border border-slate-200 bg-white p-1 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
-            title="关闭当前阅读窗格"
+        {doc.storageMode === 'managed' && !isSplitView && (
+          <span
+            className="hidden shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-500 xl:inline"
+            title="已收纳至工作台本地托管库"
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
+            托管
+          </span>
         )}
       </div>
 
-      {/* Group 2: Category/Status selects + OS actions + Layout & Drawer controls */}
-      <div
-        className={`flex max-w-full flex-wrap items-center gap-1.5 ${
-          isSplitView ? 'w-full justify-between' : 'justify-end'
-        }`}
-      >
-        {/* Category & Status selects */}
-        {!focusMode && (
-          <div className="flex shrink-0 items-center gap-1.5">
-            <select
-              aria-label="文档分类"
-              value={doc.category}
-              disabled={busyAction === 'category'}
-              onChange={(e) => void handleCategoryChange(e.target.value as DocumentCategory)}
-              className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700 transition hover:border-slate-300 focus:border-indigo-400 focus:bg-white focus:outline-none"
-            >
-              {CATEGORY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+      {/* Center-Right + Right: Compact Category/Status + Viewer Inline Controls + Fixed 5 Icon Actions */}
+      <div className="flex shrink-0 items-center gap-1">
+        {/* Category & Status pill selects */}
+        <div className="flex shrink-0 items-center gap-1">
+          <select
+            aria-label="文档分类"
+            value={doc.category}
+            disabled={busyAction === 'category'}
+            onChange={(e) => void handleCategoryChange(e.target.value as DocumentCategory)}
+            className={`h-6 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 transition hover:border-slate-300 focus:border-indigo-400 focus:bg-white focus:outline-none ${
+              isSplitView ? 'max-w-[58px] px-1' : 'px-1.5'
+            }`}
+          >
+            {CATEGORY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
 
-            <select
-              aria-label="阅读状态"
-              value={doc.status}
-              disabled={busyAction === 'status'}
-              onChange={(e) => void handleStatusChange(e.target.value as DocumentStatus)}
-              className={`rounded-md border px-2 py-1 text-xs font-medium transition focus:outline-none ${currentStatusMeta.pillClass}`}
-            >
-              {STATUS_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value} className="bg-white text-slate-800">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            aria-label="阅读状态"
+            value={doc.status}
+            disabled={busyAction === 'status'}
+            onChange={(e) => void handleStatusChange(e.target.value as DocumentStatus)}
+            className={`h-6 rounded-md border text-[11px] font-medium transition focus:outline-none ${
+              isSplitView ? 'max-w-[66px] px-1' : 'px-1.5'
+            } ${currentStatusMeta.pillClass}`}
+          >
+            {STATUS_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value} className="bg-white text-slate-800">
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Viewer-specific inline micro-controls (MD TOC/%, PDF page/zoom/fit/mode, TXT search) */}
+        {viewerSlots?.inlineControls && (
+          <>
+            <span className="mx-0.5 h-3.5 w-px shrink-0 bg-slate-200/90" aria-hidden="true" />
+            <div className="flex shrink-0 items-center">{viewerSlots.inlineControls}</div>
+          </>
         )}
 
-        {/* OS actions + Split + Focus + Drawer tabs + Close */}
-        <div className="flex max-w-full flex-wrap items-center gap-1">
-          {!focusMode && (
-            <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200/80 bg-slate-50/70 p-0.5">
-              <button
-                type="button"
-                onClick={() => void api.system.revealInExplorer(doc.filePath)}
-                className="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900"
-                title="在资源管理器中显示"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void api.system.openExternal(doc.filePath)}
-                className="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900"
-                title="使用系统默认程序打开"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void api.system.openInEditor(doc.filePath)}
-                className="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900"
-                title="使用外部编辑器打开"
-              >
-                <FileCode2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyPath()}
-                className="rounded-md p-1.5 text-slate-600 transition hover:bg-white hover:text-slate-900"
-                title={copiedPath ? '已复制绝对路径' : '复制文件绝对路径'}
-              >
-                {copiedPath ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </button>
-              {doc.storageMode === 'linked' && doc.linkStatus !== 'missing' && (
-                <button
-                  type="button"
-                  disabled={busyAction === 'managed'}
-                  onClick={() => void handleMoveToManaged()}
-                  className={`inline-flex items-center gap-1 rounded-md text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50 ${
-                    isSplitView ? 'p-1.5' : 'px-2 py-1'
-                  }`}
-                  title="收纳托管：复制文件到工作台托管目录，防原路径移动失链"
-                >
-                  {busyAction === 'managed' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ArchiveRestore className="h-3.5 w-3.5" />
-                  )}
-                  {!isSplitView && <span className="hidden xl:inline">收纳托管</span>}
-                </button>
-              )}
-            </div>
-          )}
+        <span className="mx-0.5 h-3.5 w-px shrink-0 bg-slate-200/90" aria-hidden="true" />
 
+        {/* Fixed compact action icon buttons */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {/* 1. Manual Reload */}
           <button
             type="button"
             onClick={onRefreshContent}
-            className="shrink-0 rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-transparent text-slate-600 transition hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900"
             title="重新读取磁盘最新文件"
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
 
-          {onRequestSplit && (
+          {/* 2. Split View (single pane only) */}
+          {!isSplitView && onRequestSplit && (
             <button
               type="button"
               onClick={() => onRequestSplit(doc.id)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 ${
-                isSplitView ? 'p-1.5' : 'px-2 py-1.5'
-              }`}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-transparent text-slate-600 transition hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900"
               title="分屏对照阅读"
             >
               <Columns2 className="h-3.5 w-3.5" />
-              {!isSplitView && !focusMode && <span className="hidden xl:inline">分屏</span>}
             </button>
           )}
 
+          {/* 3. Knowledge Drawer Toggle (consolidates Notes / Links / Snapshots / AI) */}
+          <button
+            type="button"
+            onClick={onToggleDrawer}
+            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
+              activeDrawerTab !== null
+                ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                : 'border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+            title={
+              activeDrawerTab !== null
+                ? '收起知识抽屉'
+                : '打开知识抽屉（笔记 / 关联 / 快照 / AI）'
+            }
+          >
+            <PanelRight className="h-3.5 w-3.5" />
+          </button>
+
+          {/* 4. Focus Mode Toggle */}
           <button
             type="button"
             onClick={onToggleFocusMode}
-            className={`inline-flex shrink-0 items-center gap-1 rounded-md border text-xs font-medium transition ${
-              isSplitView ? 'p-1.5' : 'px-2 py-1.5'
-            } ${
+            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
               focusMode
                 ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                : 'border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900'
             }`}
-            title={focusMode ? '退出专注阅读模式' : '切换专注阅读模式'}
+            title={focusMode ? '退出专注阅读模式 (Esc)' : '进入专注阅读模式 (Ctrl+Shift+F / F11)'}
           >
             {focusMode ? (
               <Minimize2 className="h-3.5 w-3.5" />
             ) : (
               <Maximize2 className="h-3.5 w-3.5" />
             )}
-            {!isSplitView && <span className="hidden 2xl:inline">{focusMode ? '退出专注' : '专注'}</span>}
           </button>
 
-          {/* Side drawer tabs */}
-          <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200/90 bg-slate-50 p-0.5">
-            {DRAWER_BUTTONS.map(({ tab, label, icon: Icon }) => {
-              const active = activeDrawerTab === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => onToggleDrawerTab(tab)}
-                  className={`inline-flex items-center gap-1 rounded-md text-xs font-medium transition ${
-                    isSplitView ? 'p-1.5' : 'px-2 py-1'
-                  } ${
-                    active
-                      ? 'bg-indigo-600 text-white shadow-2xs'
-                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                  }`}
-                  title={`${label}抽屉`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {!isSplitView && !focusMode && <span className="hidden lg:inline">{label}</span>}
-                </button>
-              );
-            })}
-          </div>
-
-          {!isSplitView && onClosePane && (
+          {/* 5. Overflow Menu (`···`) */}
+          <div className="relative">
             <button
               type="button"
-              onClick={onClosePane}
-              className="shrink-0 rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
-              title="关闭当前阅读窗格"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+              className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
+                menuOpen
+                  ? 'border-slate-300 bg-slate-100 text-slate-900'
+                  : 'border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+              title="更多操作"
             >
-              <X className="h-3.5 w-3.5" />
+              <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
-          )}
+
+            {menuOpen && (
+              <>
+                {/* Full-screen transparent click catcher so clicks inside HTML iframes also dismiss the menu */}
+                <div
+                  className="fixed inset-0 z-40"
+                  aria-hidden="true"
+                  onClick={closeMenu}
+                />
+
+                <div
+                  role="menu"
+                  className="absolute top-full right-0 z-50 mt-1.5 w-64 origin-top-right overflow-hidden rounded-xl border border-slate-200/95 bg-white text-xs text-slate-700 shadow-xl ring-1 ring-slate-900/5"
+                >
+                  {/* Primary OS & File actions */}
+                  <div className="py-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        void api.system.openExternal(doc.filePath);
+                        closeMenu();
+                      }}
+                      className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                      <span className="font-medium">
+                        {doc.fileType === 'html' ? '在默认浏览器中打开' : '用系统默认程序打开'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        void api.system.revealInExplorer(doc.filePath);
+                        closeMenu();
+                      }}
+                      className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      <span>在资源管理器中显示</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        void api.system.openInEditor(doc.filePath);
+                        closeMenu();
+                      }}
+                      className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      <span>用外部编辑器打开</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleCopyPath()}
+                      className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {copiedPath ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                        )}
+                        <span className={copiedPath ? 'font-medium text-emerald-700' : ''}>
+                          {copiedPath ? '已复制文件路径' : '复制文件路径'}
+                        </span>
+                      </span>
+                    </button>
+
+                    {doc.storageMode === 'linked' && doc.linkStatus !== 'missing' ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={busyAction === 'managed'}
+                        onClick={() => void handleMoveToManaged()}
+                        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
+                        title="复制文件到工作台托管目录，防原路径移动失链"
+                      >
+                        {busyAction === 'managed' ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                        ) : (
+                          <ArchiveRestore className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>收纳托管</span>
+                      </button>
+                    ) : doc.storageMode === 'managed' ? (
+                      <div
+                        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-xs text-slate-400"
+                        title="文件已复制到工作台本地托管目录"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                        <span>已收纳托管</span>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Format-specific overflow section (HTML anchor jump & sandbox info; TXT display toggles) */}
+                  {extraMenuNode && (
+                    <div className="border-t border-slate-100">{extraMenuNode}</div>
+                  )}
+
+                  {/* Close pane / tab */}
+                  {onClosePane && (
+                    <div className="border-t border-slate-100 py-1">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          closeMenu();
+                          onClosePane();
+                        }}
+                        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-rose-600 transition hover:bg-rose-50"
+                      >
+                        <X className="h-3.5 w-3.5 shrink-0" />
+                        <span>{isSplitView ? '关闭当前分屏窗格' : '关闭此标签页'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </header>

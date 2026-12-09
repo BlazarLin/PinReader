@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { DocumentRecord, NoteAnchor, ProgressType, ReadingProgress } from '@shared/types';
 
 export interface ViewerProgressUpdate {
@@ -11,6 +12,17 @@ export interface ViewerFocusRequest {
   anchor: NoteAnchor;
   /** Monotonic counter so clicking the same anchor twice still scrolls to it. */
   nonce: number;
+}
+
+export interface ViewerToolbarMenuContext {
+  closeMenu: () => void;
+}
+
+export interface ViewerToolbarSlots {
+  /** Compact inline micro-controls rendered inside the single-row 36px ReaderToolbar. */
+  inlineControls?: ReactNode;
+  /** Format-specific menu items rendered inside the ReaderToolbar `···` overflow menu. */
+  extraMenuContent?: (ctx: ViewerToolbarMenuContext) => ReactNode;
 }
 
 export interface ViewerCommonProps {
@@ -27,4 +39,6 @@ export interface ViewerCommonProps {
   onSelectionChange?: (selectedText: string) => void;
   /** Called when the viewer encounters a read/render error (e.g. missing file on disk). */
   onReadError?: (message: string) => void;
+  /** Registers viewer-specific inline controls and overflow menu extensions into ReaderToolbar. */
+  onToolbarSlotsChange?: (slots: ViewerToolbarSlots | null) => void;
 }

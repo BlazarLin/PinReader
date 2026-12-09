@@ -5,6 +5,8 @@ import {
   FileWarning,
   FolderSearch,
   Loader2,
+  Minimize2,
+  PanelRight,
   RefreshCw,
   RotateCcw,
   X
@@ -21,7 +23,11 @@ import { MarkdownViewer } from '@renderer/viewers/MarkdownViewer';
 import { HtmlViewer } from '@renderer/viewers/HtmlViewer';
 import { PdfViewer } from '@renderer/viewers/PdfViewer';
 import { TxtViewer } from '@renderer/viewers/TxtViewer';
-import type { ViewerFocusRequest, ViewerProgressUpdate } from '@renderer/viewers/types';
+import type {
+  ViewerFocusRequest,
+  ViewerProgressUpdate,
+  ViewerToolbarSlots
+} from '@renderer/viewers/types';
 import { ReaderToolbar, type DrawerTab } from './ReaderToolbar';
 import { ReaderSideDrawer } from './ReaderSideDrawer';
 
@@ -30,6 +36,8 @@ export interface DocumentReaderPaneProps {
   allDocuments?: DocumentRecord[];
   initialFocusAnchor?: NoteAnchor | null;
   isSplitView?: boolean;
+  focusMode?: boolean;
+  onToggleFocusMode?: () => void;
   onDocumentUpdated?: (doc: DocumentRecord) => void;
   onOpenDocument?: (docId: string) => void;
   onRequestSplit?: (docId: string) => void;
@@ -48,6 +56,8 @@ export function DocumentReaderPane({
   allDocuments,
   initialFocusAnchor = null,
   isSplitView = false,
+  focusMode,
+  onToggleFocusMode,
   onDocumentUpdated,
   onOpenDocument,
   onRequestSplit,
@@ -56,13 +66,21 @@ export function DocumentReaderPane({
 }: DocumentReaderPaneProps): JSX.Element {
   const [currentDoc, setCurrentDoc] = useState<DocumentRecord>(doc);
   const [reloadVersion, setReloadVersion] = useState<number>(0);
-  const [focusMode, setFocusMode] = useState<boolean>(false);
+  const [internalFocusMode, setInternalFocusMode] = useState<boolean>(false);
   const [activeDrawerTab, setActiveDrawerTab] = useState<DrawerTab | null>(null);
   const [liveProgress, setLiveProgress] = useState<ReadingProgress>(doc.progress);
   const [selectedText, setSelectedText] = useState<string>('');
   const [focusRequest, setFocusRequest] = useState<ViewerFocusRequest | null>(() =>
     initialFocusAnchor ? { anchor: initialFocusAnchor, nonce: 1 } : null
   );
+  const [viewerSlotEntry, setViewerSlotEntry] = useState<{
+    docId: string;
+    slots: ViewerToolbarSlots | null;
+  } | null>(null);
+
+  // Floating focus-mode hover capsule visibility
+  const [focusCapsuleVisible, setFocusCapsuleVisible] = useState<boolean>(false);
+  const capsuleHideTimerRef = useRef<number | null>(null);
 
   // Near-completion non-blocking prompt state
   const [showCompletePrompt, setShowCompletePrompt] = useState<boolean>(false);
@@ -72,11 +90,16 @@ export function DocumentReaderPane({
   // Banner action busy states
   const [bannerBusy, setBannerBusy] = useState<boolean>(false);
 
+  const isControlledFocus = typeof focusMode === 'boolean';
+  const effectiveFocusMode = isControlledFocus ? focusMode : internalFocusMode;
+
   // Refs for debounced progress persistence & safe flush on unmount/switch
   const currentDocRef = useRef<DocumentRecord>(currentDoc);
   currentDocRef.current = currentDoc;
   const onDocumentUpdatedRef = useRef(onDocumentUpdated);
   onDocumentUpdatedRef.current = onDocumentUpdated;
+  const lastDrawerTabRef = useRef<DrawerTab>('notes');
+  const prevFocusModeRef = useRef<boolean>(effectiveFocusMode);
 
   const latestProgressTypeRef = useRef<ProgressType>(
     doc.progressType ?? defaultProgressTypeForFile(doc.fileType)
@@ -106,6 +129,39 @@ export function DocumentReaderPane({
     setShowCompletePrompt(false);
     setCompletePromptDismissed(false);
   }, [doc.id]);
+
+  // Collapse drawer cleanly when entering focus mode (still allows re-opening inside focus mode)
+  useEffect(() => {
+    if (!prevFocusModeRef.current && effectiveFocusMode) {
+      setActiveDrawerTab(null);
+      setFocusCapsuleVisible(false);
+    }
+    if (!effectiveFocusMode) {
+      setFocusCapsuleVisible(false);
+    }
+    prevFocusModeRef.current = effectiveFocusMode;
+  }, [effectiveFocusMode]);
+
+  // Fallback Escape handler when running in uncontrolled focus mode
+  useEffect(() => {
+    if (isControlledFocus || !internalFocusMode) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setInternalFocusMode(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isControlledFocus, internalFocusMode]);
+
+  // Cleanup focus capsule timer on unmount
+  useEffect(() => {
+    return () => {
+      if (capsuleHideTimerRef.current !== null) {
+        window.clearTimeout(capsuleHideTimerRef.current);
+      }
+    };
+  }, []);
 
   // Apply external initialFocusAnchor updates
   useEffect(() => {
@@ -237,24 +293,53 @@ export function DocumentReaderPane({
     onDocumentUpdatedRef.current?.(updated);
   }, []);
 
-  const handleToggleDrawerTab = useCallback((tab: DrawerTab) => {
-    setActiveDrawerTab((prev) => (prev === tab ? null : tab));
+  const handleSelectDrawerTab = useCallback((tab: DrawerTab) => {
+    lastDrawerTabRef.current = tab;
+    setActiveDrawerTab(tab);
+  }, []);
+
+  const handleToggleDrawer = useCallback(() => {
+    setActiveDrawerTab((prev) => (prev !== null ? null : lastDrawerTabRef.current));
   }, []);
 
   const handleToggleFocusMode = useCallback(() => {
-    setFocusMode((prev) => {
+    if (onToggleFocusMode) {
+      if (!effectiveFocusMode) {
+        setActiveDrawerTab(null);
+      }
+      onToggleFocusMode();
+      return;
+    }
+    setInternalFocusMode((prev) => {
       const next = !prev;
       if (next) {
         setActiveDrawerTab(null);
       }
       return next;
     });
+  }, [effectiveFocusMode, onToggleFocusMode]);
+
+  const handleRefreshContent = useCallback(() => {
+    setReloadVersion((v) => v + 1);
   }, []);
 
   const handleJumpToAnchor = useCallback((anchor: NoteAnchor) => {
     focusNonceRef.current += 1;
     setFocusRequest({ anchor, nonce: focusNonceRef.current });
   }, []);
+
+  const handleToolbarSlotsChange = useCallback(
+    (slots: ViewerToolbarSlots | null) => {
+      const docId = currentDoc.id;
+      setViewerSlotEntry((prev) => {
+        if (slots === null && prev && prev.docId !== docId) {
+          return prev;
+        }
+        return { docId, slots };
+      });
+    },
+    [currentDoc.id]
+  );
 
   const handleMarkAsDone = async () => {
     setMarkingDone(true);
@@ -328,6 +413,29 @@ export function DocumentReaderPane({
       });
   }, [handleDocUpdated]);
 
+  const showFocusCapsule = useCallback(() => {
+    if (capsuleHideTimerRef.current !== null) {
+      window.clearTimeout(capsuleHideTimerRef.current);
+      capsuleHideTimerRef.current = null;
+    }
+    setFocusCapsuleVisible(true);
+  }, []);
+
+  const scheduleHideFocusCapsule = useCallback(() => {
+    if (capsuleHideTimerRef.current !== null) {
+      window.clearTimeout(capsuleHideTimerRef.current);
+    }
+    capsuleHideTimerRef.current = window.setTimeout(() => {
+      capsuleHideTimerRef.current = null;
+      setFocusCapsuleVisible(false);
+    }, 320);
+  }, []);
+
+  const activeViewerSlots =
+    currentDoc.linkStatus !== 'missing' && viewerSlotEntry?.docId === currentDoc.id
+      ? viewerSlotEntry.slots
+      : null;
+
   const renderViewer = () => {
     if (currentDoc.linkStatus === 'missing') {
       return (
@@ -379,7 +487,8 @@ export function DocumentReaderPane({
       isSplitView,
       onProgressChange: handleProgressChange,
       onSelectionChange: setSelectedText,
-      onReadError: handleReadError
+      onReadError: handleReadError,
+      onToolbarSlotsChange: handleToolbarSlotsChange
     };
 
     switch (currentDoc.fileType) {
@@ -397,20 +506,23 @@ export function DocumentReaderPane({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50">
-      {/* Unified Reader Top Toolbar */}
-      <ReaderToolbar
-        doc={currentDoc}
-        isSplitView={isSplitView}
-        focusMode={focusMode}
-        activeDrawerTab={activeDrawerTab}
-        onToggleFocusMode={handleToggleFocusMode}
-        onToggleDrawerTab={handleToggleDrawerTab}
-        onRefreshContent={() => setReloadVersion((v) => v + 1)}
-        onDocumentUpdated={handleDocUpdated}
-        onRequestSplit={onRequestSplit}
-        onClosePane={onClosePane}
-      />
+    <div className="relative flex h-full min-h-0 flex-col bg-slate-50">
+      {/* Unified Single-Row 36px Reader Toolbar (completely hidden in True Focus Mode -> 0px) */}
+      {!effectiveFocusMode && (
+        <ReaderToolbar
+          doc={currentDoc}
+          isSplitView={isSplitView}
+          focusMode={effectiveFocusMode}
+          activeDrawerTab={activeDrawerTab}
+          viewerSlots={activeViewerSlots}
+          onToggleFocusMode={handleToggleFocusMode}
+          onToggleDrawer={handleToggleDrawer}
+          onRefreshContent={handleRefreshContent}
+          onDocumentUpdated={handleDocUpdated}
+          onRequestSplit={onRequestSplit}
+          onClosePane={onClosePane}
+        />
+      )}
 
       {/* Modified Source Banner */}
       {currentDoc.linkStatus === 'modified' && (
@@ -449,6 +561,100 @@ export function DocumentReaderPane({
         <div className="relative min-w-0 flex-1 overflow-hidden">
           {renderViewer()}
 
+          {/* True Focus Mode: 10px Top-Center Hover Trigger Strip + Minimal Translucent Handle + Floating Action Capsule */}
+          {effectiveFocusMode && (
+            <div className="pointer-events-none absolute top-0 left-1/2 z-40 flex w-[380px] max-w-[92%] -translate-x-1/2 flex-col items-center">
+              {/* 10px transparent hover trigger band + tiny almost-invisible indicator bar */}
+              <div
+                onMouseEnter={showFocusCapsule}
+                onMouseLeave={scheduleHideFocusCapsule}
+                className="pointer-events-auto flex h-2.5 w-full cursor-pointer items-center justify-center"
+                title="移至顶部展开专注模式控制栏"
+              >
+                <span
+                  className={`h-1 w-11 rounded-full transition-all duration-200 ${
+                    focusCapsuleVisible
+                      ? 'bg-indigo-400/70 opacity-0'
+                      : 'bg-slate-400/35 opacity-60 hover:bg-slate-500/60 hover:opacity-100'
+                  }`}
+                />
+              </div>
+
+              {/* Sliding Floating Action Capsule */}
+              <div
+                onMouseEnter={showFocusCapsule}
+                onMouseLeave={scheduleHideFocusCapsule}
+                onFocus={showFocusCapsule}
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    scheduleHideFocusCapsule();
+                  }
+                }}
+                className={`flex items-center gap-1 rounded-full border border-slate-200/90 bg-white/95 px-2 py-1 text-xs text-slate-700 shadow-lg backdrop-blur-md transition-all duration-200 ${
+                  focusCapsuleVisible
+                    ? 'pointer-events-auto translate-y-0.5 opacity-100'
+                    : 'pointer-events-none -translate-y-4 opacity-0'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={handleToggleFocusMode}
+                  className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-slate-800"
+                  title="退出专注模式 (Esc)"
+                >
+                  <Minimize2 className="h-3 w-3" />
+                  <span>退出专注</span>
+                  <span className="text-[10px] text-slate-300">(Esc)</span>
+                </button>
+
+                <span className="h-3.5 w-px bg-slate-200" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  onClick={handleRefreshContent}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                  title="重新读取磁盘最新文件"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>刷新</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={markingDone || currentDoc.status === 'done'}
+                  onClick={() => void handleMarkAsDone()}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition disabled:cursor-default ${
+                    currentDoc.status === 'done'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'
+                  }`}
+                  title={currentDoc.status === 'done' ? '文档已标记为已读' : '一键标记为已读'}
+                >
+                  {markingDone ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3 w-3" />
+                  )}
+                  <span>{currentDoc.status === 'done' ? '已读' : '标为已读'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleDrawer}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                    activeDrawerTab !== null
+                      ? 'bg-indigo-50 text-indigo-700'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                  title={activeDrawerTab !== null ? '收起知识抽屉' : '呼出知识抽屉'}
+                >
+                  <PanelRight className="h-3 w-3" />
+                  <span>知识抽屉</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Non-blocking Near-Completion Floating Prompt */}
           {showCompletePrompt && !completePromptDismissed && (
             <div className="absolute right-5 bottom-5 z-20 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-white/95 px-3.5 py-2.5 text-xs shadow-lg backdrop-blur-xs">
@@ -485,7 +691,7 @@ export function DocumentReaderPane({
             activeTab={activeDrawerTab}
             currentProgress={liveProgress}
             selectedText={selectedText}
-            onSelectTab={setActiveDrawerTab}
+            onSelectTab={handleSelectDrawerTab}
             onClose={() => setActiveDrawerTab(null)}
             onClearSelectedText={() => setSelectedText('')}
             onJumpToAnchor={handleJumpToAnchor}

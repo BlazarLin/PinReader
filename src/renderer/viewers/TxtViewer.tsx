@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   ChevronUp,
   FileText,
@@ -20,13 +21,138 @@ interface MatchLocation {
   end: number;
 }
 
+interface TxtInlineControlsProps {
+  searchOpen: boolean;
+  matchCount: number;
+  hasQuery: boolean;
+  scrollPercent: number;
+  isSplitView: boolean;
+  onToggleSearch: () => void;
+}
+
+function TxtInlineControls({
+  searchOpen,
+  matchCount,
+  hasQuery,
+  scrollPercent,
+  isSplitView,
+  onToggleSearch
+}: TxtInlineControlsProps) {
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <button
+        type="button"
+        onClick={onToggleSearch}
+        className={`inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition ${
+          searchOpen
+            ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+        }`}
+        title={searchOpen ? '关闭页内查找 (Esc)' : '页内查找 (Ctrl+F)'}
+      >
+        <Search className="h-3.5 w-3.5 shrink-0" />
+        {!isSplitView && <span>查找</span>}
+        {hasQuery && (
+          <span className="rounded bg-indigo-100 px-1 text-[10px] tabular-nums text-indigo-700">
+            {matchCount}
+          </span>
+        )}
+      </button>
+
+      {!isSplitView && (
+        <span
+          className="min-w-[30px] text-right text-[11px] font-medium tabular-nums text-slate-400"
+          title="当前阅读进度"
+        >
+          {scrollPercent}%
+        </span>
+      )}
+    </div>
+  );
+}
+
+interface TxtOverflowMenuSectionProps {
+  showLineNumbers: boolean;
+  wordWrap: boolean;
+  lineCount: number;
+  currentLine: number;
+  scrollPercent: number;
+  onToggleLineNumbers: () => void;
+  onToggleWordWrap: () => void;
+}
+
+function TxtOverflowMenuSection({
+  showLineNumbers,
+  wordWrap,
+  lineCount,
+  currentLine,
+  scrollPercent,
+  onToggleLineNumbers,
+  onToggleWordWrap
+}: TxtOverflowMenuSectionProps) {
+  return (
+    <div className="py-1">
+      <div className="px-2.5 pt-1 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+        文本显示
+      </div>
+      <button
+        type="button"
+        onClick={onToggleLineNumbers}
+        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+      >
+        <span className="inline-flex items-center gap-2">
+          <Hash className="h-3.5 w-3.5 text-slate-500" />
+          <span>显示行号</span>
+        </span>
+        <span
+          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+            showLineNumbers
+              ? 'bg-indigo-50 text-indigo-700'
+              : 'bg-slate-100 text-slate-400'
+          }`}
+        >
+          {showLineNumbers && <Check className="h-2.5 w-2.5" />}
+          <span>{showLineNumbers ? '开' : '关'}</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onToggleWordWrap}
+        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+      >
+        <span className="inline-flex items-center gap-2">
+          <WrapText className="h-3.5 w-3.5 text-slate-500" />
+          <span>自动换行</span>
+        </span>
+        <span
+          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+            wordWrap
+              ? 'bg-indigo-50 text-indigo-700'
+              : 'bg-slate-100 text-slate-400'
+          }`}
+        >
+          {wordWrap && <Check className="h-2.5 w-2.5" />}
+          <span>{wordWrap ? '开' : '关'}</span>
+        </span>
+      </button>
+
+      <div className="px-2.5 pt-1.5 pb-1 text-[11px] tabular-nums text-slate-400">
+        共 {lineCount} 行 · 第 {currentLine} 行 ({scrollPercent}%)
+      </div>
+    </div>
+  );
+}
+
 export function TxtViewer({
   doc,
   reloadVersion = 0,
   focusRequest,
+  isSplitView = false,
   onProgressChange,
   onSelectionChange,
-  onReadError
+  onReadError,
+  onToolbarSlotsChange
 }: ViewerCommonProps) {
   const [content, setContent] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -35,12 +161,14 @@ export function TxtViewer({
 
   const [showLineNumbers, setShowLineNumbers] = useState<boolean>(true);
   const [wordWrap, setWordWrap] = useState<boolean>(true);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
   const [scrollPercent, setScrollPercent] = useState<number>(doc.progress.percent ?? 0);
   const [currentLine, setCurrentLine] = useState<number>(doc.progress.line ?? 1);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const restoredKeyRef = useRef<string>('');
   const isProgrammaticScrollRef = useRef<boolean>(false);
   const rafScrollRef = useRef<number | null>(null);
@@ -51,6 +179,50 @@ export function TxtViewer({
   onSelectionChangeRef.current = onSelectionChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
+  const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
+  onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
+
+  const handleToggleSearch = useCallback(() => {
+    setSearchOpen((prev) => {
+      const next = !prev;
+      if (!next) {
+        setSearchQuery('');
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCloseSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+  }, []);
+
+  // Auto-focus search input when floating capsule opens
+  useEffect(() => {
+    if (!searchOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [searchOpen]);
+
+  // Support Ctrl+F in single-pane TXT reading to open floating search capsule
+  useEffect(() => {
+    if (isSplitView) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isSplitView]);
 
   useEffect(() => {
     let cancelled = false;
@@ -285,108 +457,117 @@ export function TxtViewer({
     return parts;
   };
 
+  const handleToggleLineNumbers = useCallback(() => {
+    setShowLineNumbers((v) => !v);
+  }, []);
+
+  const handleToggleWordWrap = useCallback(() => {
+    setWordWrap((v) => !v);
+  }, []);
+
+  // Register TXT search icon button (inline) + Line Numbers & Word Wrap toggles (overflow menu)
+  useEffect(() => {
+    onToolbarSlotsChangeRef.current?.({
+      inlineControls: (
+        <TxtInlineControls
+          searchOpen={searchOpen}
+          matchCount={matches.length}
+          hasQuery={searchQuery.trim().length > 0}
+          scrollPercent={scrollPercent}
+          isSplitView={isSplitView}
+          onToggleSearch={handleToggleSearch}
+        />
+      ),
+      extraMenuContent: () => (
+        <TxtOverflowMenuSection
+          showLineNumbers={showLineNumbers}
+          wordWrap={wordWrap}
+          lineCount={lines.length}
+          currentLine={currentLine}
+          scrollPercent={scrollPercent}
+          onToggleLineNumbers={handleToggleLineNumbers}
+          onToggleWordWrap={handleToggleWordWrap}
+        />
+      )
+    });
+  }, [
+    searchOpen,
+    matches.length,
+    searchQuery,
+    scrollPercent,
+    isSplitView,
+    handleToggleSearch,
+    showLineNumbers,
+    wordWrap,
+    lines.length,
+    currentLine,
+    handleToggleLineNumbers,
+    handleToggleWordWrap
+  ]);
+
+  useEffect(() => {
+    return () => {
+      onToolbarSlotsChangeRef.current?.(null);
+    };
+  }, []);
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50/70">
-      {/* Compact TXT toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-600">
-        <div className="flex items-center gap-1.5">
+    <div className="relative flex h-full min-h-0 flex-col bg-slate-50/70">
+      {/* On-demand floating search capsule (top-right, zero permanent row height) */}
+      {searchOpen && (
+        <div className="absolute top-3 right-5 z-20 flex items-center gap-1 rounded-xl border border-slate-200/90 bg-white/95 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur-xs">
+          <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                stepMatch(e.shiftKey ? -1 : 1);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleCloseSearch();
+              }
+            }}
+            placeholder="页内查找..."
+            className="w-36 bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none sm:w-44"
+          />
+          {searchQuery && (
+            <span className="shrink-0 px-1 text-[11px] tabular-nums text-slate-400">
+              {matches.length > 0 ? `${activeMatchIdx + 1}/${matches.length}` : '0/0'}
+            </span>
+          )}
           <button
             type="button"
-            onClick={() => setShowLineNumbers((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-medium transition ${
-              showLineNumbers
-                ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-            title="显示或隐藏行号"
+            onClick={() => stepMatch(-1)}
+            disabled={matches.length === 0}
+            className="rounded p-0.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-35"
+            title="上一匹配项 (Shift+Enter)"
           >
-            <Hash className="h-3.5 w-3.5" />
-            <span>行号</span>
+            <ChevronUp className="h-3.5 w-3.5" />
           </button>
-
           <button
             type="button"
-            onClick={() => setWordWrap((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-medium transition ${
-              wordWrap
-                ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-            title="切换自动换行"
+            onClick={() => stepMatch(1)}
+            disabled={matches.length === 0}
+            className="rounded p-0.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-35"
+            title="下一匹配项 (Enter)"
           >
-            <WrapText className="h-3.5 w-3.5" />
-            <span>自动换行</span>
+            <ChevronDown className="h-3.5 w-3.5" />
           </button>
-
-          <span className="hidden text-[11px] tabular-nums text-slate-400 md:inline">
-            共 {lines.length} 行 · 第 {currentLine} 行 ({scrollPercent}%)
-          </span>
-        </div>
-
-        {/* In-page keyword search */}
-        <div className="flex items-center gap-1.5">
-          <div className="flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 focus-within:border-indigo-400 focus-within:bg-white">
-            <Search className="mr-1.5 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  stepMatch(e.shiftKey ? -1 : 1);
-                } else if (e.key === 'Escape') {
-                  setSearchQuery('');
-                }
-              }}
-              placeholder="页内查找..."
-              className="w-32 bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none sm:w-44"
-            />
-            {searchQuery && (
-              <>
-                <span className="ml-1 text-[11px] tabular-nums text-slate-400">
-                  {matches.length > 0 ? `${activeMatchIdx + 1}/${matches.length}` : '0/0'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => stepMatch(-1)}
-                  disabled={matches.length === 0}
-                  className="ml-1 rounded p-0.5 text-slate-500 hover:bg-slate-200/70 disabled:opacity-35"
-                  title="上一匹配项 (Shift+Enter)"
-                >
-                  <ChevronUp className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => stepMatch(1)}
-                  disabled={matches.length === 0}
-                  className="rounded p-0.5 text-slate-500 hover:bg-slate-200/70 disabled:opacity-35"
-                  title="下一匹配项 (Enter)"
-                >
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
-                  title="清空查找"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </>
-            )}
-          </div>
-
           <button
             type="button"
-            onClick={() => setLocalReloadTick((t) => t + 1)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 transition hover:bg-slate-50"
-            title="从磁盘重新读取"
+            onClick={handleCloseSearch}
+            className="ml-0.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            title="关闭查找 (Esc)"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
-      </div>
+      )}
 
       {/* Text body */}
       <div
