@@ -44,6 +44,10 @@ export class SettingsRepository {
     return {
       ...DEFAULT_APP_SETTINGS,
       ...saved,
+      autoCollapseSidebarOnRead:
+        typeof saved.autoCollapseSidebarOnRead === 'boolean'
+          ? saved.autoCollapseSidebarOnRead
+          : DEFAULT_APP_SETTINGS.autoCollapseSidebarOnRead,
       ai: {
         ...DEFAULT_AI_CONFIG,
         ...(saved.ai ?? {})

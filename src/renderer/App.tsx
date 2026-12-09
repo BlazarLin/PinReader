@@ -19,6 +19,7 @@ export function App() {
   const dispose = useWorkbenchStore((s) => s.dispose);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
   const sidebarView = useWorkbenchStore((s) => s.sidebarView);
+  const readerFocusMode = useWorkbenchStore((s) => s.readerFocusMode);
 
   useEffect(() => {
     void initialize();
@@ -55,10 +56,43 @@ export function App() {
         return;
       }
 
+      if (mod && !e.shiftKey && !e.altKey && key === 'b') {
+        e.preventDefault();
+        const state = useWorkbenchStore.getState();
+        if (state.activeTabId === 'home') {
+          state.toggleSidebar();
+        } else if (state.settings.autoCollapseSidebarOnRead !== false) {
+          state.toggleReadingSidebar();
+        } else {
+          state.toggleSidebar();
+        }
+        return;
+      }
+
+      if ((mod && e.shiftKey && !e.altKey && key === 'f') || e.key === 'F11') {
+        const state = useWorkbenchStore.getState();
+        if (state.activeTabId !== 'home') {
+          e.preventDefault();
+          state.toggleReaderFocusMode();
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
-        const closed = useWorkbenchStore.getState().closeTopModal();
+        const state = useWorkbenchStore.getState();
+        const closed = state.closeTopModal();
         if (closed) {
           e.preventDefault();
+          return;
+        }
+        if (state.readingSidebarOpen) {
+          e.preventDefault();
+          state.setReadingSidebarOpen(false);
+          return;
+        }
+        if (state.readerFocusMode) {
+          e.preventDefault();
+          state.setReaderFocusMode(false);
         }
       }
     };
@@ -67,12 +101,14 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const isReading = activeTabId !== 'home';
+
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#f8fafc] text-slate-900">
-      <TopBar />
-      <TabBar />
+      {!isReading && <TopBar />}
+      {!(isReading && readerFocusMode) && <TabBar />}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
 
         <main className="min-h-0 min-w-0 flex-1 overflow-hidden">

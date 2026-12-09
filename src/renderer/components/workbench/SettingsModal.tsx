@@ -38,6 +38,9 @@ export function SettingsModal() {
   const [autoSnapshotOnModify, setAutoSnapshotOnModify] = useState(
     settings.autoSnapshotOnModify
   );
+  const [autoCollapseSidebarOnRead, setAutoCollapseSidebarOnRead] = useState(
+    settings.autoCollapseSidebarOnRead ?? true
+  );
   const [ai, setAi] = useState<AiConfig>(settings.ai);
   const [showApiKey, setShowApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -49,6 +52,7 @@ export function SettingsModal() {
     setExternalEditorCommand(settings.externalEditorCommand);
     setDefaultCategory(settings.defaultCategory);
     setAutoSnapshotOnModify(settings.autoSnapshotOnModify);
+    setAutoCollapseSidebarOnRead(settings.autoCollapseSidebarOnRead ?? true);
     setAi({ ...settings.ai });
     setShowApiKey(false);
     setTestResult(null);
@@ -105,6 +109,7 @@ export function SettingsModal() {
         externalEditorCommand: externalEditorCommand.trim() || 'code',
         defaultCategory,
         autoSnapshotOnModify,
+        autoCollapseSidebarOnRead,
         ai: {
           ...ai,
           baseUrl: ai.baseUrl.trim(),
@@ -187,7 +192,7 @@ export function SettingsModal() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-3">
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700">
                   新入库文档默认分类
@@ -205,26 +210,52 @@ export function SettingsModal() {
                 </select>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                <div>
-                  <div className="text-xs font-medium text-slate-800">变更时自动快照</div>
-                  <div className="text-[11px] text-slate-400">便于后续查看行级 Diff</div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoSnapshotOnModify}
-                  onClick={() => setAutoSnapshotOnModify((v) => !v)}
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
-                    autoSnapshotOnModify ? 'bg-indigo-600' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
-                      autoSnapshotOnModify ? 'translate-x-4.5' : 'translate-x-1'
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800">变更时自动快照</div>
+                    <div className="text-[11px] text-slate-400">便于后续查看行级 Diff</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoSnapshotOnModify}
+                    onClick={() => setAutoSnapshotOnModify((v) => !v)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
+                      autoSnapshotOnModify ? 'bg-indigo-600' : 'bg-slate-300'
                     }`}
-                  />
-                </button>
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                        autoSnapshotOnModify ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800">阅读态自动收起侧边栏</div>
+                    <div className="text-[11px] text-slate-400">
+                      阅读时释放横向空间，按 Ctrl+B 浮层呼出
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoCollapseSidebarOnRead}
+                    onClick={() => setAutoCollapseSidebarOnRead((v) => !v)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
+                      autoCollapseSidebarOnRead ? 'bg-indigo-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                        autoCollapseSidebarOnRead ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             </div>
           </section>

@@ -9,6 +9,7 @@ export function SplitReaderLayout() {
   const splitDocId = useWorkbenchStore((s) => s.splitDocId);
   const splitRatio = useWorkbenchStore((s) => s.splitRatio);
   const focusAnchor = useWorkbenchStore((s) => s.focusAnchor);
+  const readerFocusMode = useWorkbenchStore((s) => s.readerFocusMode);
 
   const upsertDocument = useWorkbenchStore((s) => s.upsertDocument);
   const openDocument = useWorkbenchStore((s) => s.openDocument);
@@ -76,25 +77,25 @@ export function SplitReaderLayout() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
-      {/* Split Control Strip when Split View is Active */}
-      {secondaryDoc && (
-        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-indigo-100 bg-indigo-50/50 px-3 text-[11px] select-none">
-          <div className="flex min-w-0 items-center gap-2 text-indigo-900">
-            <Columns2 className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-            <span className="font-medium">双栏对照模式</span>
+      {/* Split Control Strip when Split View is Active (hidden in focus mode) */}
+      {secondaryDoc && !readerFocusMode && (
+        <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-indigo-100 bg-indigo-50/50 px-2.5 text-[11px] select-none">
+          <div className="flex min-w-0 items-center gap-1.5 text-indigo-900">
+            <Columns2 className="h-3 w-3 shrink-0 text-indigo-600" />
+            <span className="font-medium">双栏对照</span>
             <span className="hidden text-indigo-600/80 sm:inline">
               ({splitRatio}% / {100 - splitRatio}%)
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <select
               aria-label="切换右侧分屏文档"
               value={secondaryDoc.id}
               onChange={(e) => {
                 if (e.target.value) openSplitDocument(e.target.value);
               }}
-              className="h-6 max-w-[200px] rounded-md border border-indigo-200/80 bg-white px-2 text-[11px] text-slate-700 outline-none focus:border-indigo-400"
+              className="h-5 max-w-[200px] rounded border border-indigo-200/80 bg-white px-1.5 text-[11px] text-slate-700 outline-none focus:border-indigo-400"
             >
               {secondaryOptions.map((doc) => (
                 <option key={doc.id} value={doc.id}>
@@ -107,7 +108,7 @@ export function SplitReaderLayout() {
               type="button"
               onClick={() => setSplitRatio(50)}
               title="恢复 50 / 50 等宽"
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-indigo-200/80 bg-white px-2 text-slate-700 transition hover:bg-indigo-50"
+              className="inline-flex h-5 items-center gap-1 rounded border border-indigo-200/80 bg-white px-1.5 text-slate-700 transition hover:bg-indigo-50"
             >
               <Equal className="h-3 w-3" />
               <span className="hidden md:inline">50/50</span>
@@ -117,7 +118,7 @@ export function SplitReaderLayout() {
               type="button"
               onClick={swapSplitPanes}
               title="左右互换文档"
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-indigo-200/80 bg-white px-2 text-slate-700 transition hover:bg-indigo-50"
+              className="inline-flex h-5 items-center gap-1 rounded border border-indigo-200/80 bg-white px-1.5 text-slate-700 transition hover:bg-indigo-50"
             >
               <ArrowLeftRight className="h-3 w-3" />
               <span className="hidden md:inline">左右互换</span>
@@ -127,7 +128,7 @@ export function SplitReaderLayout() {
               type="button"
               onClick={closeSplit}
               title="关闭右侧分屏"
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-slate-600 transition hover:bg-rose-50 hover:text-rose-600"
+              className="inline-flex h-5 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-slate-600 transition hover:bg-rose-50 hover:text-rose-600"
             >
               <X className="h-3 w-3" />
               <span className="hidden sm:inline">关闭分屏</span>

@@ -17,6 +17,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1024,
     minHeight: 680,
     show: false,
+    autoHideMenuBar: true,
     title: 'DocWorkbench — 文档管理工作台',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

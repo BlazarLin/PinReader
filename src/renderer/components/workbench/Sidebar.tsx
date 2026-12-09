@@ -22,10 +22,16 @@ export function Sidebar() {
   const watchFolders = useWorkbenchStore((s) => s.watchFolders);
   const sidebarView = useWorkbenchStore((s) => s.sidebarView);
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
+  const readingSidebarOpen = useWorkbenchStore((s) => s.readingSidebarOpen);
+  const readerFocusMode = useWorkbenchStore((s) => s.readerFocusMode);
+  const autoCollapseSidebarOnRead = useWorkbenchStore(
+    (s) => s.settings.autoCollapseSidebarOnRead !== false
+  );
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
   const filters = useWorkbenchStore((s) => s.filters);
 
   const setSidebarView = useWorkbenchStore((s) => s.setSidebarView);
+  const setReadingSidebarOpen = useWorkbenchStore((s) => s.setReadingSidebarOpen);
   const setFilter = useWorkbenchStore((s) => s.setFilter);
   const createTag = useWorkbenchStore((s) => s.createTag);
   const deleteTag = useWorkbenchStore((s) => s.deleteTag);
@@ -93,7 +99,20 @@ export function Sidebar() {
     }
   };
 
-  if (sidebarCollapsed) {
+  const isReading = activeTabId !== 'home';
+  const isReadingDrawerMode = isReading && autoCollapseSidebarOnRead;
+
+  // Reading mode with auto-collapse enabled: occupy 0px when closed
+  if (isReadingDrawerMode && !readingSidebarOpen) {
+    return null;
+  }
+
+  // Reading mode with persistent sidebar disabled in focus mode
+  if (isReading && !autoCollapseSidebarOnRead && readerFocusMode) {
+    return null;
+  }
+
+  if (!isReadingDrawerMode && sidebarCollapsed) {
     return (
       <aside className="flex w-14 shrink-0 flex-col items-center justify-between border-r border-slate-200/90 bg-white py-3 select-none">
         <div className="flex flex-col items-center gap-1.5">
@@ -136,8 +155,8 @@ export function Sidebar() {
     );
   }
 
-  return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200/90 bg-white select-none">
+  const sidebarBody = (
+    <>
       <div className="flex-1 space-y-5 overflow-y-auto px-3 py-3.5">
         {/* Primary Navigation */}
         <nav className="space-y-0.5">
@@ -404,7 +423,12 @@ export function Sidebar() {
       <div className="border-t border-slate-200/80 p-2.5">
         <button
           type="button"
-          onClick={() => setWatchModalOpen(true)}
+          onClick={() => {
+            if (isReadingDrawerMode) {
+              setReadingSidebarOpen(false);
+            }
+            setWatchModalOpen(true);
+          }}
           className="flex w-full items-center justify-between rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50/50 hover:text-indigo-700"
         >
           <span className="flex items-center gap-2">
@@ -416,6 +440,43 @@ export function Sidebar() {
           </span>
         </button>
       </div>
+    </>
+  );
+
+  if (isReadingDrawerMode) {
+    return (
+      <>
+        <div
+          onClick={() => setReadingSidebarOpen(false)}
+          aria-hidden="true"
+          className="absolute inset-0 z-30 bg-slate-900/25 backdrop-blur-[1px]"
+        />
+        <aside
+          role="dialog"
+          aria-label="侧边栏导航抽屉"
+          className="absolute inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-slate-200/90 bg-white shadow-2xl select-none"
+        >
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-slate-200/80 px-3">
+            <span className="text-xs font-semibold text-slate-700">文档库与导航</span>
+            <button
+              type="button"
+              onClick={() => setReadingSidebarOpen(false)}
+              title="收起侧边栏 (Esc / Ctrl+B)"
+              aria-label="收起侧边栏"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {sidebarBody}
+        </aside>
+      </>
+    );
+  }
+
+  return (
+    <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200/90 bg-white select-none">
+      {sidebarBody}
     </aside>
   );
 }

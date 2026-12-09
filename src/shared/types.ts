@@ -274,6 +274,7 @@ export interface AppSettings {
   defaultCategory: DocumentCategory;
   theme: 'light' | 'dark' | 'system';
   autoSnapshotOnModify: boolean;
+  autoCollapseSidebarOnRead: boolean;
   ai: AiConfig;
   session: SessionState;
 }
@@ -382,6 +383,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultCategory: 'uncategorized',
   theme: 'system',
   autoSnapshotOnModify: true,
+  autoCollapseSidebarOnRead: true,
   ai: DEFAULT_AI_CONFIG,
   session: DEFAULT_SESSION_STATE
 };

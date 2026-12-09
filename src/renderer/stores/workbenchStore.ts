@@ -121,6 +121,8 @@ export interface WorkbenchStoreState {
   // Navigation & filters
   sidebarView: SidebarView;
   sidebarCollapsed: boolean;
+  readingSidebarOpen: boolean;
+  readerFocusMode: boolean;
   filters: WorkbenchFilters;
 
   // Multi-tab & split pane state
@@ -153,6 +155,10 @@ export interface WorkbenchStoreState {
   // Navigation & filtering
   setSidebarView: (view: SidebarView) => void;
   toggleSidebar: () => void;
+  setReadingSidebarOpen: (open: boolean) => void;
+  toggleReadingSidebar: () => void;
+  toggleReaderFocusMode: () => void;
+  setReaderFocusMode: (value: boolean) => void;
   setFilter: (patch: Partial<WorkbenchFilters>) => void;
   resetFilters: () => void;
 
@@ -244,6 +250,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   sidebarView: 'home',
   sidebarCollapsed: false,
+  readingSidebarOpen: false,
+  readerFocusMode: false,
   filters: { ...DEFAULT_FILTERS },
 
   tabs: [],
@@ -276,7 +284,16 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       const documents = docsRes.status === 'fulfilled' ? docsRes.value : [];
       const tags = tagsRes.status === 'fulfilled' ? tagsRes.value : [];
       const watchFolders = watchRes.status === 'fulfilled' ? watchRes.value : [];
-      const settings = settingsRes.status === 'fulfilled' ? settingsRes.value : DEFAULT_APP_SETTINGS;
+      const rawSettings =
+        settingsRes.status === 'fulfilled' ? settingsRes.value : DEFAULT_APP_SETTINGS;
+      const settings: AppSettings = {
+        ...DEFAULT_APP_SETTINGS,
+        ...rawSettings,
+        autoCollapseSidebarOnRead:
+          typeof rawSettings.autoCollapseSidebarOnRead === 'boolean'
+            ? rawSettings.autoCollapseSidebarOnRead
+            : DEFAULT_APP_SETTINGS.autoCollapseSidebarOnRead
+      };
       const directories =
         dirsRes.status === 'fulfilled' && dirsRes.value.length > 0
           ? dirsRes.value
@@ -469,13 +486,49 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   setSidebarView: (view) => {
-    set({ sidebarView: view, activeTabId: 'home' });
+    set({
+      sidebarView: view,
+      activeTabId: 'home',
+      readerFocusMode: false,
+      readingSidebarOpen: false
+    });
     get().scheduleSessionPersist();
   },
 
   toggleSidebar: () => {
     set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
     get().scheduleSessionPersist();
+  },
+
+  setReadingSidebarOpen: (open) => {
+    set({ readingSidebarOpen: open });
+  },
+
+  toggleReadingSidebar: () => {
+    set((state) => ({ readingSidebarOpen: !state.readingSidebarOpen }));
+  },
+
+  toggleReaderFocusMode: () => {
+    set((state) => {
+      if (state.activeTabId === 'home') {
+        return { readerFocusMode: false };
+      }
+      const next = !state.readerFocusMode;
+      return {
+        readerFocusMode: next,
+        readingSidebarOpen: next ? false : state.readingSidebarOpen
+      };
+    });
+  },
+
+  setReaderFocusMode: (value) => {
+    set((state) => {
+      const next = state.activeTabId === 'home' ? false : value;
+      return {
+        readerFocusMode: next,
+        readingSidebarOpen: next ? false : state.readingSidebarOpen
+      };
+    });
   },
 
   setFilter: (patch) => {
@@ -596,7 +649,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             directories: buildDirectoriesFromDocuments(documents),
             tabs,
             activeTabId,
-            splitDocId
+            splitDocId,
+            readerFocusMode: activeTabId === 'home' ? false : state.readerFocusMode,
+            readingSidebarOpen: activeTabId === 'home' ? false : state.readingSidebarOpen
           };
         });
         get().scheduleSessionPersist();
@@ -929,7 +984,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           directories: buildDirectoriesFromDocuments(documents),
           tabs,
           activeTabId,
-          splitDocId
+          splitDocId,
+          readerFocusMode: activeTabId === 'home' ? false : state.readerFocusMode,
+          readingSidebarOpen: activeTabId === 'home' ? false : state.readingSidebarOpen
         };
       });
       get().scheduleSessionPersist();
@@ -963,6 +1020,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       tabs,
       activeTabId: docId,
       splitDocId,
+      readingSidebarOpen: false,
       focusAnchor: anchor ? { docId, anchor, nonce: Date.now() } : state.focusAnchor
     });
     get().scheduleSessionPersist();
@@ -975,7 +1033,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
     // If currently reading a different document, open target on the right split pane
     if (state.activeTabId !== 'home' && state.activeTabId !== docId) {
-      set({ splitDocId: docId });
+      set({ splitDocId: docId, readingSidebarOpen: false });
       get().scheduleSessionPersist();
       return;
     }
@@ -1045,13 +1103,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   activateTab: (tabId) => {
     const state = get();
     if (tabId === 'home') {
-      set({ activeTabId: 'home' });
+      set({ activeTabId: 'home', readerFocusMode: false, readingSidebarOpen: false });
       get().scheduleSessionPersist();
       return;
     }
     if (!state.tabs.some((t) => t.documentId === tabId)) return;
     const splitDocId = state.splitDocId === tabId ? null : state.splitDocId;
-    set({ activeTabId: tabId, splitDocId });
+    set({ activeTabId: tabId, splitDocId, readingSidebarOpen: false });
     get().scheduleSessionPersist();
   },
 
@@ -1067,7 +1125,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         activeTabId = nextTab ? nextTab.documentId : 'home';
       }
       const splitDocId = state.splitDocId === docId ? null : state.splitDocId;
-      return { tabs, activeTabId, splitDocId };
+      return {
+        tabs,
+        activeTabId,
+        splitDocId,
+        readerFocusMode: activeTabId === 'home' ? false : state.readerFocusMode,
+        readingSidebarOpen: activeTabId === 'home' ? false : state.readingSidebarOpen
+      };
     });
     get().scheduleSessionPersist();
   },
