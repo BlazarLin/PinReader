@@ -203,7 +203,7 @@ export function ReaderToolbar({
             disabled={busyAction === 'category'}
             onChange={(e) => void handleCategoryChange(e.target.value as DocumentCategory)}
             className={`h-6 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 transition hover:border-slate-300 focus:border-indigo-400 focus:bg-white focus:outline-none ${
-              isSplitView ? 'max-w-[58px] px-1' : 'px-1.5'
+              isSplitView ? 'max-w-[68px] px-1' : 'px-1.5'
             }`}
           >
             {CATEGORY_OPTIONS.map((opt) => (
@@ -219,7 +219,7 @@ export function ReaderToolbar({
             disabled={busyAction === 'status'}
             onChange={(e) => void handleStatusChange(e.target.value as DocumentStatus)}
             className={`h-6 rounded-md border text-[11px] font-medium transition focus:outline-none ${
-              isSplitView ? 'max-w-[66px] px-1' : 'px-1.5'
+              isSplitView ? 'max-w-[76px] px-1' : 'px-1.5'
             } ${currentStatusMeta.pillClass}`}
           >
             {STATUS_OPTIONS.map((opt) => (
