@@ -449,12 +449,12 @@ export function Sidebar() {
         <div
           onClick={() => setReadingSidebarOpen(false)}
           aria-hidden="true"
-          className="absolute inset-0 z-30 bg-slate-900/25 backdrop-blur-[1px]"
+          className="absolute inset-0 z-40 bg-slate-900/25 backdrop-blur-[1px]"
         />
         <aside
           role="dialog"
           aria-label="侧边栏导航抽屉"
-          className="absolute inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-slate-200/90 bg-white shadow-2xl select-none"
+          className="absolute inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-slate-200/90 bg-white shadow-2xl select-none"
         >
           <div className="flex h-9 shrink-0 items-center justify-between border-b border-slate-200/80 px-3">
             <span className="text-xs font-semibold text-slate-700">文档库与导航</span>

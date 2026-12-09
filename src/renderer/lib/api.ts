@@ -12,7 +12,8 @@ import {
   type UpdateNoteRequest,
   type UpdateProgressRequest,
   type WatchFolderCreateRequest,
-  type WatchFolderUpdateRequest
+  type WatchFolderUpdateRequest,
+  type WorkbenchShortcutAction
 } from '@shared/ipc';
 import type {
   AiConfig,
@@ -41,6 +42,9 @@ export const api = {
 
   onWatchEvent: (listener: (event: WatchEventPayload) => void): (() => void) =>
     bridge().onWatchEvent(listener),
+
+  onShortcutEvent: (listener: (action: WorkbenchShortcutAction) => void): (() => void) =>
+    bridge().onShortcutEvent(listener),
 
   docs: {
     list: (filter?: DocumentListFilter) => bridge().invoke(IPC_CHANNELS.DOCS_LIST, filter),

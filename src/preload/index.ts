@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { IPC_CHANNELS, type IpcInvokeChannel, type WorkbenchBridge } from '../shared/ipc';
+import {
+  IPC_CHANNELS,
+  type IpcInvokeChannel,
+  type WorkbenchBridge,
+  type WorkbenchShortcutAction
+} from '../shared/ipc';
 import type { WatchEventPayload } from '../shared/types';
 
 const ALLOWED_INVOKE_CHANNELS = new Set<string>(
@@ -25,6 +30,19 @@ const workbenchApi: WorkbenchBridge = {
     ipcRenderer.on(IPC_CHANNELS.EVENT_WATCH_UPDATE, handler);
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.EVENT_WATCH_UPDATE, handler);
+    };
+  },
+
+  onShortcutEvent(listener: (action: WorkbenchShortcutAction) => void): () => void {
+    const handler = (
+      _ipcEvent: Electron.IpcRendererEvent,
+      action: WorkbenchShortcutAction
+    ) => {
+      listener(action);
+    };
+    ipcRenderer.on(IPC_CHANNELS.EVENT_SHORTCUT, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.EVENT_SHORTCUT, handler);
     };
   },
 

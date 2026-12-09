@@ -90,6 +90,7 @@ export const IPC_CHANNELS = {
   WATCH_DELETE: 'watch:delete',
   WATCH_SCAN_NOW: 'watch:scan-now',
   EVENT_WATCH_UPDATE: 'event:watch-update',
+  EVENT_SHORTCUT: 'event:shortcut',
 
   // Document links (requirement <-> design <-> dev)
   LINKS_LIST_FOR_DOC: 'links:list-for-doc',
@@ -115,6 +116,13 @@ export const IPC_CHANNELS = {
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
+
+export type WorkbenchShortcutAction =
+  | 'escape'
+  | 'toggle-focus-mode'
+  | 'toggle-sidebar'
+  | 'toggle-search'
+  | 'activate-home';
 
 export interface IngestPathsRequest {
   paths: string[];
@@ -464,5 +472,6 @@ export interface WorkbenchBridge {
   ): Promise<IpcContractMap[K]['res']>;
   getPathForFile(file: File): string;
   onWatchEvent(listener: (event: WatchEventPayload) => void): () => void;
+  onShortcutEvent(listener: (action: WorkbenchShortcutAction) => void): () => void;
   platform: string;
 }

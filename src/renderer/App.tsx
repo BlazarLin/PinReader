@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import type { WorkbenchShortcutAction } from '@shared/ipc';
+import { api } from '@renderer/lib/api';
 import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
 import { TopBar } from '@renderer/components/workbench/TopBar';
 import { TabBar } from '@renderer/components/workbench/TabBar';
@@ -28,26 +30,75 @@ export function App() {
     };
   }, [initialize, dispose]);
 
-  // Global desktop workbench shortcuts
+  // Global desktop workbench shortcuts (main frame + OOPIF iframe fallback via main-process IPC)
   useEffect(() => {
+    const runShortcutAction = (action: WorkbenchShortcutAction): boolean => {
+      const state = useWorkbenchStore.getState();
+
+      if (action === 'toggle-search') {
+        state.setSearchModalOpen(!state.searchModalOpen);
+        return true;
+      }
+
+      if (action === 'activate-home') {
+        state.activateTab('home');
+        return true;
+      }
+
+      if (action === 'toggle-sidebar') {
+        if (state.activeTabId === 'home') {
+          state.toggleSidebar();
+        } else if (state.settings.autoCollapseSidebarOnRead !== false) {
+          state.toggleReadingSidebar();
+        } else {
+          state.toggleSidebar();
+        }
+        return true;
+      }
+
+      if (action === 'toggle-focus-mode') {
+        if (state.activeTabId !== 'home') {
+          state.toggleReaderFocusMode();
+          return true;
+        }
+        return false;
+      }
+
+      if (action === 'escape') {
+        if (state.closeTopModal()) {
+          return true;
+        }
+        if (state.readingSidebarOpen) {
+          state.setReadingSidebarOpen(false);
+          return true;
+        }
+        if (state.readerFocusMode) {
+          state.setReaderFocusMode(false);
+          return true;
+        }
+        return false;
+      }
+
+      return false;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
-      if (mod && key === 'k') {
+      if (mod && !e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
-        const state = useWorkbenchStore.getState();
-        state.setSearchModalOpen(!state.searchModalOpen);
+        runShortcutAction('toggle-search');
         return;
       }
 
-      if (mod && key === '1') {
+      if (mod && !e.shiftKey && !e.altKey && key === '1') {
         e.preventDefault();
-        useWorkbenchStore.getState().activateTab('home');
+        runShortcutAction('activate-home');
         return;
       }
 
-      if (mod && key === 'w') {
+      if (mod && !e.shiftKey && !e.altKey && key === 'w') {
         const state = useWorkbenchStore.getState();
         if (state.activeTabId !== 'home') {
           e.preventDefault();
@@ -58,47 +109,45 @@ export function App() {
 
       if (mod && !e.shiftKey && !e.altKey && key === 'b') {
         e.preventDefault();
-        const state = useWorkbenchStore.getState();
-        if (state.activeTabId === 'home') {
-          state.toggleSidebar();
-        } else if (state.settings.autoCollapseSidebarOnRead !== false) {
-          state.toggleReadingSidebar();
-        } else {
-          state.toggleSidebar();
-        }
+        runShortcutAction('toggle-sidebar');
         return;
       }
 
       if ((mod && e.shiftKey && !e.altKey && key === 'f') || e.key === 'F11') {
-        const state = useWorkbenchStore.getState();
-        if (state.activeTabId !== 'home') {
+        if (runShortcutAction('toggle-focus-mode')) {
           e.preventDefault();
-          state.toggleReaderFocusMode();
         }
         return;
       }
 
       if (e.key === 'Escape') {
-        const state = useWorkbenchStore.getState();
-        const closed = state.closeTopModal();
-        if (closed) {
+        if (runShortcutAction('escape')) {
           e.preventDefault();
-          return;
-        }
-        if (state.readingSidebarOpen) {
-          e.preventDefault();
-          state.setReadingSidebarOpen(false);
-          return;
-        }
-        if (state.readerFocusMode) {
-          e.preventDefault();
-          state.setReaderFocusMode(false);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+
+    let unsubscribeShortcut: (() => void) | null = null;
+    try {
+      unsubscribeShortcut = api.onShortcutEvent((action) => {
+        // Only handle forwarded events when an embedded iframe (e.g. cross-origin local-doc:// HTML)
+        // holds keyboard focus and prevents host window keydown bubbling.
+        if (document.activeElement?.tagName !== 'IFRAME') return;
+        const handled = runShortcutAction(action);
+        if (handled && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      });
+    } catch {
+      // Preload bridge unavailable in non-Electron preview
+    }
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      unsubscribeShortcut?.();
+    };
   }, []);
 
   const isReading = activeTabId !== 'home';

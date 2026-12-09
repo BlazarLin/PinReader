@@ -1,5 +1,6 @@
 import { app, BrowserWindow, shell } from 'electron';
 import { join } from 'path';
+import { IPC_CHANNELS, type WorkbenchShortcutAction } from '@shared/ipc';
 import { WorkbenchDatabase } from './db';
 import { registerDocProtocol, registerDocSchemePrivileges } from './protocol';
 import { registerIpcHandlers } from './ipc';
@@ -42,6 +43,33 @@ function createMainWindow(): BrowserWindow {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  // Forward global workbench shortcuts from before-input-event so OOPIF HTML iframes cannot swallow them
+  win.webContents.on('before-input-event', (_event, input) => {
+    if (input.type !== 'keyDown' || input.isAutoRepeat) return;
+    const mod = input.control || input.meta;
+    const key = input.key.toLowerCase();
+
+    let action: WorkbenchShortcutAction | null = null;
+    if (input.key === 'Escape' && !mod && !input.alt && !input.shift) {
+      action = 'escape';
+    } else if (
+      (input.key === 'F11' && !mod && !input.alt && !input.shift) ||
+      (mod && input.shift && !input.alt && key === 'f')
+    ) {
+      action = 'toggle-focus-mode';
+    } else if (mod && !input.shift && !input.alt && key === 'b') {
+      action = 'toggle-sidebar';
+    } else if (mod && !input.shift && !input.alt && key === 'k') {
+      action = 'toggle-search';
+    } else if (mod && !input.shift && !input.alt && key === '1') {
+      action = 'activate-home';
+    }
+
+    if (action && !win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.EVENT_SHORTCUT, action);
+    }
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
