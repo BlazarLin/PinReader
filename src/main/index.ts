@@ -8,6 +8,10 @@ import { registerIpcHandlers } from './ipc';
 
 registerDocSchemePrivileges();
 
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', join(app.getPath('appData'), 'doc-workbench'));
+}
+
 let mainWindow: BrowserWindow | null = null;
 let database: WorkbenchDatabase | null = null;
 let disposeIpc: (() => void) | null = null;

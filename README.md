@@ -24,6 +24,11 @@ npm test             # 运行 Vitest 单元测试
 npm run package:win  # 打包 Windows 桌面安装包/绿色版
 ```
 
+## 数据目录与迁移
+
+- 开发版（`npm run dev`）与打包安装版统一默认使用 `%APPDATA%\doc-workbench\` 作为数据目录（仍支持通过 `--user-data-dir=<path>` 命令行参数显式覆盖），安装或升级打包版后可直接无缝续用已有数据。
+- 仅当需要换电脑迁移数据时，复制 `%APPDATA%\doc-workbench\workbench.db` 与可选的 `managed-docs/` 目录即可。
+
 ## 文档
 
 - 架构与模块边界说明：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
