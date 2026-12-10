@@ -1,12 +1,17 @@
 export type StorageMode = 'linked' | 'managed';
 
-export type DocumentFileType = 'md' | 'html' | 'pdf' | 'txt';
+export type DocumentFileType = 'md' | 'html' | 'pdf' | 'txt' | 'image';
 
 export type DocumentCategory = 'tech' | 'requirement' | 'dev' | 'uncategorized';
 
 export type DocumentStatus = 'unread' | 'reading' | 'done' | 'pinned' | 'archived';
 
-export type ProgressType = 'scroll_percent' | 'pdf_page' | 'heading_anchor' | 'line_number';
+export type ProgressType =
+  | 'scroll_percent'
+  | 'pdf_page'
+  | 'heading_anchor'
+  | 'line_number'
+  | 'image_view';
 
 export type LinkStatus = 'ok' | 'missing' | 'modified';
 
@@ -23,12 +28,15 @@ export type AiProvider = 'openai' | 'ollama';
 export interface ReadingProgress {
   percent?: number;
   scrollTop?: number;
+  scrollY?: number;
   headingId?: string;
   headingText?: string;
   page?: number;
   totalPages?: number;
   zoom?: number;
+  rotation?: number;
   line?: number;
+  lineNumber?: number;
 }
 
 export interface Tag {
@@ -356,7 +364,27 @@ export interface DirectorySummary {
   unreadCount: number;
 }
 
-export const SUPPORTED_EXTENSIONS = ['.md', '.markdown', '.html', '.htm', '.pdf', '.txt'] as const;
+export const IMAGE_EXTENSIONS = [
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.svg',
+  '.ico',
+  '.avif'
+] as const;
+
+export const SUPPORTED_EXTENSIONS = [
+  '.md',
+  '.markdown',
+  '.html',
+  '.htm',
+  '.pdf',
+  '.txt',
+  ...IMAGE_EXTENSIONS
+] as const;
 
 export const DEFAULT_AI_CONFIG: AiConfig = {
   enabled: false,

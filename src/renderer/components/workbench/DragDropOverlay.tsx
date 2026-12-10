@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileUp, FolderInput } from 'lucide-react';
 import { api } from '@renderer/lib/api';
-import { SUPPORTED_EXTENSIONS } from '@shared/types';
+import { IMAGE_EXTENSIONS, SUPPORTED_EXTENSIONS } from '@shared/types';
 import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
+
+const IMAGE_EXT_SET = new Set<string>(IMAGE_EXTENSIONS);
 
 function hasFilePayload(event: DragEvent): boolean {
   const types = event.dataTransfer?.types;
@@ -121,20 +123,27 @@ export function DragDropOverlay() {
         </div>
         <h2 className="text-lg font-semibold text-slate-900">松开即可入库到工作台</h2>
         <p className="mt-2 text-sm text-slate-600">
-          单个或多个文件将直接加入<span className="font-medium text-amber-700">「待读队列」</span>；
+          支持 <span className="font-medium text-slate-800">MD / HTML / PDF / TXT / 图片（PNG/BMP/SVG/JPG 等）</span>
           <br />
-          拖入文件夹将自动递归扫描并弹出勾选清单
+          单个或多个文件将加入<span className="font-medium text-amber-700">「待读队列」</span>，拖入文件夹将自动递归扫描
         </p>
 
         <div className="mt-5 flex flex-wrap items-center justify-center gap-1.5">
-          {SUPPORTED_EXTENSIONS.map((ext) => (
-            <span
-              key={ext}
-              className="rounded-md border border-indigo-100 bg-indigo-50/70 px-2 py-0.5 font-mono text-xs font-medium text-indigo-700"
-            >
-              {ext}
-            </span>
-          ))}
+          {SUPPORTED_EXTENSIONS.map((ext) => {
+            const isImg = IMAGE_EXT_SET.has(ext);
+            return (
+              <span
+                key={ext}
+                className={`rounded-md border px-2 py-0.5 font-mono text-xs font-medium ${
+                  isImg
+                    ? 'border-teal-200/80 bg-teal-50/80 text-teal-700'
+                    : 'border-indigo-100 bg-indigo-50/70 text-indigo-700'
+                }`}
+              >
+                {ext}
+              </span>
+            );
+          })}
         </div>
 
         <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-slate-400">

@@ -61,8 +61,12 @@ import type { WatchEventPayload } from '@shared/types';
 import { WorkbenchDatabase } from '@main/db';
 import { registerIpcHandlers } from '@main/ipc';
 import {
+  buildHtmlBridgeScript,
   buildLocalDocUrl,
   getMimeType,
+  handleLocalDocRequest,
+  HTML_BRIDGE_SCRIPT_MARKER,
+  injectHtmlBridgeScript,
   resolveLocalDocRequest
 } from '@main/protocol';
 import { AiService, estimateReadMinutes } from '@main/services/aiService';
@@ -714,5 +718,176 @@ describe('Main Process Backend Services & Protocol', () => {
 
     dispose();
     expect(registeredIpcHandlers.size).toBe(0);
+  });
+
+  it('supports image formats (bmp/png/svg/avif) across ingest, protocol MIME, SVG FTS5 text extraction, and snapshot/AI guards', async () => {
+    const imgDir = join(workspaceDir, 'visual-assets');
+    mkdirSync(imgDir, { recursive: true });
+
+    const bmpFile = join(imgDir, 'frame-capture.bmp');
+    const pngFile = join(imgDir, 'architecture.png');
+    const svgFile = join(imgDir, 'pipeline-diagram.svg');
+    const avifFile = join(imgDir, 'preview.avif');
+
+    // Minimal BMP header bytes + PNG signature bytes + SVG with title/desc/text
+    writeFileSync(bmpFile, Buffer.from([0x42, 0x4d, 0x36, 0x00, 0x00, 0x00]));
+    writeFileSync(pngFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    writeFileSync(
+      svgFile,
+      [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">',
+        '  <title>光学检测管线架构</title>',
+        '  <desc>包含 SVG_SEARCH_TOKEN_99 与缺陷分类节点</desc>',
+        '  <text x="10" y="50"><tspan>相机采集</tspan> -> 推理引擎</text>',
+        '</svg>'
+      ].join('\n'),
+      'utf8'
+    );
+    writeFileSync(avifFile, Buffer.from([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70]));
+
+    // Folder scan & ingest
+    const scanned = ingestService.scanFolder(imgDir, true);
+    expect(scanned.entries).toHaveLength(4);
+    expect(scanned.entries.every((e) => e.fileType === 'image')).toBe(true);
+
+    const ingested = await ingestService.ingestPaths({ paths: [imgDir], category: 'tech' });
+    expect(ingested.added).toHaveLength(4);
+    expect(ingested.skipped).toHaveLength(0);
+
+    const bmpDoc = ingested.added.find((d) => basename(d.filePath) === 'frame-capture.bmp')!;
+    const pngDoc = ingested.added.find((d) => basename(d.filePath) === 'architecture.png')!;
+    const svgDoc = ingested.added.find((d) => basename(d.filePath) === 'pipeline-diagram.svg')!;
+    const avifDoc = ingested.added.find((d) => basename(d.filePath) === 'preview.avif')!;
+
+    for (const d of [bmpDoc, pngDoc, svgDoc, avifDoc]) {
+      expect(d.fileType).toBe('image');
+      expect(d.status).toBe('unread');
+      expect(d.progressType).toBe('image_view');
+    }
+
+    // readDocumentContent returns protocolUrl without loading binary into text
+    const bmpPayload = ingestService.readDocumentContent(bmpDoc.id, false);
+    expect(bmpPayload.fileType).toBe('image');
+    expect(bmpPayload.protocolUrl).toBe(buildLocalDocUrl(bmpDoc.id, 'frame-capture.bmp'));
+    expect(bmpPayload.text).toBeUndefined();
+    expect(bmpPayload.binary).toBeUndefined();
+
+    // Protocol MIME types
+    expect(getMimeType('sample.bmp')).toBe('image/bmp');
+    expect(getMimeType('diagram.svg')).toBe('image/svg+xml');
+    expect(getMimeType('photo.png')).toBe('image/png');
+    expect(getMimeType('photo.avif')).toBe('image/avif');
+    expect(getMimeType('photo.jpg')).toBe('image/jpeg');
+    expect(getMimeType('icon.ico')).toBe('image/x-icon');
+
+    const bmpRes = await handleLocalDocRequest(
+      new Request(buildLocalDocUrl(bmpDoc.id, 'frame-capture.bmp')),
+      db
+    );
+    expect(bmpRes.status).toBe(200);
+    expect(bmpRes.headers.get('content-type')).toBe('image/bmp');
+    const bmpBytes = new Uint8Array(await bmpRes.arrayBuffer());
+    expect(bmpBytes.byteLength).toBe(6);
+    expect(Number(bmpRes.headers.get('content-length'))).toBe(6);
+
+    const svgRes = await handleLocalDocRequest(
+      new Request(buildLocalDocUrl(svgDoc.id, 'pipeline-diagram.svg')),
+      db
+    );
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('content-type')).toBe('image/svg+xml');
+    const svgBody = await svgRes.text();
+    expect(svgBody).not.toContain(HTML_BRIDGE_SCRIPT_MARKER);
+
+    // SVG text extraction + FTS5 search; bitmap returns empty string without throwing
+    const svgText = await extractText(svgFile, 'image');
+    expect(svgText).toContain('光学检测管线架构');
+    expect(svgText).toContain('SVG_SEARCH_TOKEN_99');
+    expect(svgText).toContain('相机采集');
+
+    expect(await extractText(bmpFile, 'image')).toBe('');
+    expect(await extractText(pngFile, 'image')).toBe('');
+
+    const svgSearchHits = searchService.search({ query: 'SVG_SEARCH_TOKEN_99' });
+    expect(svgSearchHits).toHaveLength(1);
+    expect(svgSearchHits[0].documentId).toBe(svgDoc.id);
+
+    // Snapshot guard: bitmap images rejected with friendly error, SVG allowed
+    expect(() => snapshotService.create(bmpDoc.id, 'v1')).toThrow(/不支持文本快照与 Diff/);
+    expect(() => snapshotService.create(pngDoc.id, 'v1')).toThrow(/不支持文本快照与 Diff/);
+    const svgSnap = snapshotService.create(svgDoc.id, 'svg-v1');
+    expect(svgSnap.content).toContain('光学检测管线架构');
+
+    // AI guard: bitmap returns friendly error without network request
+    const fetchSpy = vi.fn();
+    db.settings.update({
+      ai: {
+        ...db.settings.getAll().ai,
+        enabled: true,
+        provider: 'openai',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini'
+      }
+    });
+    const aiService = new AiService(db, fetchSpy as unknown as typeof fetch);
+    const bmpAiRes = await aiService.summarizeAndTriage(bmpDoc.id);
+    expect(bmpAiRes.ok).toBe(false);
+    expect(bmpAiRes.error).toContain('图片');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('injects cross-origin scroll bridge into local-doc HTML responses with accurate UTF-8 Content-Length', async () => {
+    const htmlDir = join(workspaceDir, 'bridge-html');
+    mkdirSync(htmlDir, { recursive: true });
+    const htmlFile = join(htmlDir, 'guide.html');
+    const originalHtml =
+      '<!doctype html><html><head><meta charset="utf-8"><title>跨源进度测试文档</title></head><body><h1 id="sec-1">第一章：中文多字节内容</h1><p>确保注入脚本后字节长度完全准确，不发生任何截断！</p></body></html>';
+    writeFileSync(htmlFile, originalHtml, 'utf8');
+
+    const doc = db.documents.create({
+      title: '跨源进度测试文档',
+      filePath: htmlFile,
+      fileType: 'html'
+    });
+
+    const url = buildLocalDocUrl(doc.id, 'guide.html');
+    const response = await handleLocalDocRequest(new Request(url), db);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+
+    const rawBytes = new Uint8Array(await response.arrayBuffer());
+    const contentLengthHeader = Number(response.headers.get('content-length'));
+    expect(contentLengthHeader).toBe(rawBytes.byteLength);
+
+    const decoded = Buffer.from(rawBytes).toString('utf8');
+    expect(decoded).toContain(HTML_BRIDGE_SCRIPT_MARKER);
+    expect(decoded).toContain('第一章：中文多字节内容');
+    expect(decoded).toContain('不发生任何截断！');
+    expect(decoded.endsWith('</body></html>')).toBe(true);
+
+    // Bridge script must sit strictly before </body>
+    const scriptIdx = decoded.indexOf(HTML_BRIDGE_SCRIPT_MARKER);
+    const bodyCloseIdx = decoded.lastIndexOf('</body>');
+    expect(scriptIdx).toBeGreaterThan(0);
+    expect(scriptIdx).toBeLessThan(bodyCloseIdx);
+
+    // Extracted inline JS must be syntactically valid JavaScript
+    const scriptTag = buildHtmlBridgeScript(doc.id);
+    const jsBodyMatch = /<script[^>]*>([\s\S]*?)<\/script>/.exec(scriptTag);
+    expect(jsBodyMatch).not.toBeNull();
+    expect(() => new Function(jsBodyMatch![1])).not.toThrow();
+
+    // Idempotent injection + fallback when </body> is absent
+    const doubleInjected = injectHtmlBridgeScript(Buffer.from(decoded, 'utf8'), doc.id);
+    expect(doubleInjected.toString('utf8')).toBe(decoded);
+
+    const noBodyHtml = '<html><h1>No Body Tag</h1></html>';
+    const injectedNoBody = injectHtmlBridgeScript(Buffer.from(noBodyHtml, 'utf8'), doc.id).toString(
+      'utf8'
+    );
+    expect(injectedNoBody).toContain(HTML_BRIDGE_SCRIPT_MARKER);
+    expect(injectedNoBody.endsWith('</html>')).toBe(true);
   });
 });

@@ -3,7 +3,7 @@ import { readFileSync } from 'fs';
 import type { DiffSnapshotRequest } from '@shared/ipc';
 import type { DiffHunkLine, DiffResult, DocumentSnapshot } from '@shared/types';
 import type { WorkbenchDatabase } from '../db';
-import { computeBufferHash } from './fileUtils';
+import { computeBufferHash, isBitmapImageFile } from './fileUtils';
 
 function splitDiffChunkLines(value: string): string[] {
   if (!value) return [];
@@ -27,7 +27,10 @@ export class SnapshotService {
       throw new Error(`Document not found: ${documentId}`);
     }
     if (doc.fileType === 'pdf') {
-      throw new Error('Snapshots are only supported for text-based documents (md, html, txt).');
+      throw new Error('Snapshots are only supported for text-based documents (md, html, txt, svg).');
+    }
+    if (isBitmapImageFile(doc.filePath, doc.fileType)) {
+      throw new Error('位图图片不支持文本快照与 Diff（仅支持文本类文档与 SVG）。');
     }
 
     let content: string;
@@ -70,7 +73,10 @@ export class SnapshotService {
         throw new Error(`Document not found: ${req.documentId}`);
       }
       if (doc.fileType === 'pdf') {
-        throw new Error('Diff is only supported for text-based documents (md, html, txt).');
+        throw new Error('Diff is only supported for text-based documents (md, html, txt, svg).');
+      }
+      if (isBitmapImageFile(doc.filePath, doc.fileType)) {
+        throw new Error('位图图片不支持文本快照与 Diff（仅支持文本类文档与 SVG）。');
       }
       try {
         targetContent = readFileSync(doc.filePath, 'utf8');

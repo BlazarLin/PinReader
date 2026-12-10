@@ -128,10 +128,11 @@ function useDocQuickActions(doc: DocumentRecord) {
 export function ReadingHeroCard({ doc, showStatusBadge = false }: DocumentCardCommonProps) {
   const actions = useDocQuickActions(doc);
   const progress = formatReadingProgress(doc);
-  const fileMeta = FILE_TYPE_META[doc.fileType];
+  const fileMeta = FILE_TYPE_META[doc.fileType] ?? FILE_TYPE_META.txt;
   const catMeta = CATEGORY_MAP[doc.category] ?? CATEGORY_MAP.uncategorized;
   const statusMeta = STATUS_META[doc.status];
   const linkMeta = LINK_STATUS_META[doc.linkStatus];
+  const isImageDoc = doc.fileType === 'image';
 
   return (
     <article
@@ -259,13 +260,21 @@ export function ReadingHeroCard({ doc, showStatusBadge = false }: DocumentCardCo
       {/* Progress Bar & Footer */}
       <div className="space-y-2 border-t border-slate-100 pt-3">
         <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span className="truncate font-medium text-indigo-700">{progress.label}</span>
+          <span
+            className={`truncate font-medium ${isImageDoc ? 'text-teal-700' : 'text-indigo-700'}`}
+          >
+            {progress.label}
+          </span>
           <span className="shrink-0 text-slate-400">{formatRelativeTime(doc.lastOpenedAt)}</span>
         </div>
 
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-blue-500 transition-all duration-300"
+            className={`h-full rounded-full transition-all duration-300 ${
+              isImageDoc
+                ? 'bg-gradient-to-r from-teal-500 to-cyan-500'
+                : 'bg-gradient-to-r from-indigo-500 to-blue-500'
+            }`}
             style={{ width: `${Math.max(progress.percent, doc.status === 'reading' ? 6 : 0)}%` }}
           />
         </div>
@@ -281,7 +290,7 @@ export function ReadingHeroCard({ doc, showStatusBadge = false }: DocumentCardCo
           </span>
           <span className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 opacity-0 transition group-hover:opacity-100">
             <BookOpen className="h-3 w-3" />
-            继续阅读
+            {isImageDoc ? '继续查看' : '继续阅读'}
           </span>
         </div>
       </div>
@@ -296,7 +305,7 @@ export function UnreadQueueRow({ doc, showStatusBadge = false }: DocumentCardCom
   const actions = useDocQuickActions(doc);
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const fileMeta = FILE_TYPE_META[doc.fileType];
+  const fileMeta = FILE_TYPE_META[doc.fileType] ?? FILE_TYPE_META.txt;
   const statusMeta = STATUS_META[doc.status];
   const linkMeta = LINK_STATUS_META[doc.linkStatus];
   const progress = formatReadingProgress(doc);
@@ -353,10 +362,14 @@ export function UnreadQueueRow({ doc, showStatusBadge = false }: DocumentCardCom
             <span>{formatFileSize(doc.fileSize)}</span>
             <span>·</span>
             <span>添加于 {formatRelativeTime(doc.addedAt)}</span>
-            {doc.status === 'reading' && progress.percent > 0 && (
+            {doc.status === 'reading' && (progress.percent > 0 || doc.fileType === 'image') && (
               <>
                 <span>·</span>
-                <span className="font-medium text-indigo-600">{progress.label}</span>
+                <span
+                  className={`font-medium ${doc.fileType === 'image' ? 'text-teal-600' : 'text-indigo-600'}`}
+                >
+                  {progress.label}
+                </span>
               </>
             )}
             {doc.tags.slice(0, 2).map((tag) => (
@@ -418,7 +431,9 @@ export function UnreadQueueRow({ doc, showStatusBadge = false }: DocumentCardCom
             className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-50 px-2.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-600 hover:text-white"
           >
             <Play className="h-3 w-3" />
-            <span>{doc.status === 'unread' ? '开始阅读' : '打开'}</span>
+            <span>
+              {doc.status === 'unread' ? (doc.fileType === 'image' ? '查看图片' : '开始阅读') : '打开'}
+            </span>
           </button>
         )}
 
@@ -548,7 +563,7 @@ export function UnreadQueueRow({ doc, showStatusBadge = false }: DocumentCardCom
  */
 export function PinnedCompactCard({ doc }: { doc: DocumentRecord }) {
   const actions = useDocQuickActions(doc);
-  const fileMeta = FILE_TYPE_META[doc.fileType];
+  const fileMeta = FILE_TYPE_META[doc.fileType] ?? FILE_TYPE_META.txt;
   const catMeta = CATEGORY_MAP[doc.category] ?? CATEGORY_MAP.uncategorized;
 
   return (

@@ -173,7 +173,7 @@ export function DashboardPage() {
             </button>
           ) : (
             <span className="text-[11px] text-slate-400">
-              拖入任意本地 MD / HTML / PDF / TXT 或文件夹即可快速入库
+              拖入任意本地 MD / HTML / PDF / TXT / 图片（PNG/BMP/SVG/JPG 等）或文件夹即可快速入库
             </span>
           )}
         </section>
@@ -248,7 +248,7 @@ export function DashboardPage() {
             </div>
             <h2 className="text-lg font-semibold text-slate-900">欢迎使用 DocWorkbench 文档工作台</h2>
             <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-500">
-              将散落在磁盘各处的 Markdown、HTML、PDF、TXT 技术文档、需求规格与开发手册直接拖入窗口，
+              将散落在磁盘各处的 MD / HTML / PDF / TXT 文档与图片（PNG/BMP/SVG/JPG 等）直接拖入窗口，
               随时清晰区分「正在阅读」与「待读队列」，自动保存断点进度。
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">

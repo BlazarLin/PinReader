@@ -1,7 +1,11 @@
 import { spawn } from 'child_process';
 import { clipboard, dialog, shell, type BrowserWindow, type OpenDialogOptions } from 'electron';
 import { resolve } from 'path';
+import { IMAGE_EXTENSIONS, SUPPORTED_EXTENSIONS } from '@shared/types';
 import type { WorkbenchDatabase } from '../db';
+
+const ALL_DIALOG_EXTENSIONS = SUPPORTED_EXTENSIONS.map((ext) => ext.replace(/^\./, ''));
+const IMAGE_DIALOG_EXTENSIONS = IMAGE_EXTENSIONS.map((ext) => ext.replace(/^\./, ''));
 
 export function parseEditorCommand(rawCommand: string): { command: string; args: string[] } {
   const trimmed = rawCommand.trim();
@@ -117,13 +121,14 @@ export class SystemService {
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: '支持的文档 (MD, HTML, PDF, TXT)',
-          extensions: ['md', 'markdown', 'html', 'htm', 'pdf', 'txt']
+          name: '支持的文档与图片 (MD, HTML, PDF, TXT, 图片)',
+          extensions: ALL_DIALOG_EXTENSIONS
         },
         { name: 'Markdown', extensions: ['md', 'markdown'] },
         { name: 'HTML', extensions: ['html', 'htm'] },
         { name: 'PDF', extensions: ['pdf'] },
-        { name: '纯文本', extensions: ['txt'] }
+        { name: '纯文本', extensions: ['txt'] },
+        { name: '图片 (PNG, BMP, SVG, JPG 等)', extensions: IMAGE_DIALOG_EXTENSIONS }
       ]
     };
 
@@ -147,8 +152,8 @@ export class SystemService {
       properties: ['openFile'],
       filters: [
         {
-          name: '支持的文档 (MD, HTML, PDF, TXT)',
-          extensions: ['md', 'markdown', 'html', 'htm', 'pdf', 'txt']
+          name: '支持的文档与图片 (MD, HTML, PDF, TXT, 图片)',
+          extensions: ALL_DIALOG_EXTENSIONS
         },
         { name: '所有文件', extensions: ['*'] }
       ]

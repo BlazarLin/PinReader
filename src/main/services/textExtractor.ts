@@ -1,6 +1,6 @@
 import { readFile } from 'fs/promises';
 import type { DocumentFileType } from '@shared/types';
-import { decodeHtmlEntities } from './fileUtils';
+import { decodeHtmlEntities, isSvgFile } from './fileUtils';
 
 const MAX_EXTRACTED_CHARS = 1_500_000;
 
@@ -81,6 +81,22 @@ export function extractHtmlPlainText(raw: string): string {
   return trimOutput(text);
 }
 
+export function extractSvgPlainText(raw: string): string {
+  const cleaned = raw.replace(/^\uFEFF/, '').replace(/<!--[\s\S]*?-->/g, ' ');
+  const chunks: string[] = [];
+  const tagRegex = /<(title|desc|text)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(cleaned)) !== null) {
+    const inner = decodeHtmlEntities(match[2].replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (inner) {
+      chunks.push(inner);
+    }
+  }
+  return trimOutput(chunks.join('\n'));
+}
+
 async function extractPdfPlainText(filePath: string): Promise<string> {
   const buffer = await readFile(filePath);
   const data = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
@@ -148,6 +164,13 @@ export async function extractText(
       }
       case 'pdf': {
         return await extractPdfPlainText(filePath);
+      }
+      case 'image': {
+        if (isSvgFile(filePath)) {
+          const raw = await readFile(filePath, 'utf8');
+          return extractSvgPlainText(raw);
+        }
+        return '';
       }
       default:
         return '';

@@ -106,12 +106,22 @@ function formatAnchorBadge(anchor: NoteAnchor | null | undefined): string {
   return '文档锚点';
 }
 
+function isBitmapImageDoc(doc: DocumentRecord): boolean {
+  return doc.fileType === 'image' && !/\.svg$/i.test(doc.filePath);
+}
+
 function buildCurrentAnchor(
   doc: DocumentRecord,
   progress: ReadingProgress,
   quote?: string
 ): NoteAnchor {
   const trimmedQuote = quote?.trim() ? quote.trim().slice(0, 280) : undefined;
+  if (doc.fileType === 'image') {
+    return {
+      type: trimmedQuote ? 'selection' : 'document',
+      quote: trimmedQuote
+    };
+  }
   if (doc.fileType === 'pdf' && typeof progress.page === 'number') {
     return {
       type: 'pdf_page',
@@ -274,9 +284,12 @@ export function ReaderSideDrawer({
     }
   }, [activeTab, allDocuments, loadLinks]);
 
-  // Load Snapshots when snapshots tab is open (for text formats)
+  const isBitmapImage = isBitmapImageDoc(doc);
+  const snapshotsUnsupported = doc.fileType === 'pdf' || isBitmapImage;
+
+  // Load Snapshots when snapshots tab is open (for text formats & SVG)
   const loadSnapshots = useCallback(async () => {
-    if (doc.fileType === 'pdf') return;
+    if (snapshotsUnsupported) return;
     setSnapshotsLoading(true);
     try {
       const list = await api.snapshots.list(doc.id);
@@ -287,7 +300,7 @@ export function ReaderSideDrawer({
     } finally {
       setSnapshotsLoading(false);
     }
-  }, [doc.id, doc.fileType, diffBaseId]);
+  }, [doc.id, snapshotsUnsupported, diffBaseId]);
 
   useEffect(() => {
     if (activeTab === 'snapshots') {
@@ -409,7 +422,7 @@ export function ReaderSideDrawer({
   // ---------------- Handlers: Snapshots & Diff ----------------
   const handleCreateSnapshot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (doc.fileType === 'pdf') return;
+    if (snapshotsUnsupported) return;
     setCreatingSnapshot(true);
     try {
       const created = await api.snapshots.create({
@@ -989,13 +1002,18 @@ export function ReaderSideDrawer({
         {/* ================= TAB 3: SNAPSHOTS & DIFF ================= */}
         {activeTab === 'snapshots' && (
           <div className="space-y-4">
-            {doc.fileType === 'pdf' ? (
+            {snapshotsUnsupported ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center">
                 <FileDiff className="mx-auto mb-2 h-8 w-8 text-slate-400" />
-                <div className="text-xs font-semibold text-slate-700">PDF 暂不支持行级快照 Diff</div>
+                <div className="text-xs font-semibold text-slate-700">
+                  {isBitmapImage
+                    ? '位图图片暂不支持文本快照与 Diff'
+                    : 'PDF 暂不支持行级快照 Diff'}
+                </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                  版本快照与红绿行级差异对比适用于 Markdown、HTML 与 TXT 纯文本类文档。PDF
-                  可通过外部工具或在笔记中记录版本变更要点。
+                  {isBitmapImage
+                    ? '版本快照与红绿行级差异对比仅适用于 Markdown、HTML、TXT 及 SVG 矢量图等文本类文件。位图图片（PNG/BMP/JPG/WEBP 等）可在「笔记」与「关联」中记录版本变更。'
+                    : '版本快照与红绿行级差异对比适用于 Markdown、HTML、TXT 与 SVG 等文本类文档。PDF 可通过外部工具或在笔记中记录版本变更要点。'}
                 </p>
               </div>
             ) : (

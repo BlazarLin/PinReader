@@ -28,7 +28,7 @@ type ListSortBy = 'lastOpenedAt' | 'addedAt' | 'updatedAt' | 'title';
 const VIEW_META: Record<Exclude<SidebarView, 'home'>, { title: string; subtitle: string }> = {
   all: {
     title: '全部文档',
-    subtitle: '浏览未归档的全部本地文档与阅读状态'
+    subtitle: '浏览未归档的全部本地文档与图片（MD / HTML / PDF / TXT / PNG / BMP / SVG / JPG 等）'
   },
   pinned: {
     title: '常驻参考',

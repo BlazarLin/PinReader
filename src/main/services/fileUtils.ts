@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { basename, extname, join, relative, resolve, sep } from 'path';
-import type { DocumentFileType } from '@shared/types';
+import { IMAGE_EXTENSIONS, type DocumentFileType } from '@shared/types';
 
 export const IGNORED_DIR_NAMES = new Set<string>([
   'node_modules',
@@ -20,8 +20,18 @@ const EXTENSION_TYPE_MAP: Record<string, DocumentFileType> = {
   '.html': 'html',
   '.htm': 'html',
   '.pdf': 'pdf',
-  '.txt': 'txt'
+  '.txt': 'txt',
+  ...Object.fromEntries(IMAGE_EXTENSIONS.map((ext) => [ext, 'image' as const]))
 };
+
+export function isSvgFile(filePath: string): boolean {
+  return extname(filePath).toLowerCase() === '.svg';
+}
+
+export function isBitmapImageFile(filePath: string, fileType?: DocumentFileType): boolean {
+  const resolvedType = fileType ?? detectDocumentFileType(filePath);
+  return resolvedType === 'image' && !isSvgFile(filePath);
+}
 
 export interface ScannedFileInfo {
   filePath: string;

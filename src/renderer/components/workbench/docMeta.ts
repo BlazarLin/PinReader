@@ -99,6 +99,11 @@ export const FILE_TYPE_META: Record<
     label: '纯文本',
     short: 'TXT',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200/80'
+  },
+  image: {
+    label: '图片',
+    short: 'IMG',
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200/80'
   }
 };
 
@@ -140,6 +145,17 @@ export function getProgressPercent(doc: DocumentRecord): number {
     const normalized = progress.percent <= 1 && progress.percent > 0 ? progress.percent * 100 : progress.percent;
     return Math.max(0, Math.min(100, Math.round(normalized)));
   }
+  if (doc.fileType === 'image' || progressType === 'image_view') {
+    if (
+      doc.status === 'done' ||
+      doc.status === 'reading' ||
+      Boolean(doc.lastOpenedAt) ||
+      typeof progress.zoom === 'number'
+    ) {
+      return 100;
+    }
+    return 0;
+  }
   return doc.status === 'done' ? 100 : 0;
 }
 
@@ -150,6 +166,36 @@ export function formatReadingProgress(doc: DocumentRecord): {
 } {
   const percent = getProgressPercent(doc);
   const { progress, progressType } = doc;
+
+  if (doc.fileType === 'image' || progressType === 'image_view') {
+    const zoomPct =
+      typeof progress.zoom === 'number' && !Number.isNaN(progress.zoom) && progress.zoom > 0
+        ? Math.round(progress.zoom <= 10 ? progress.zoom * 100 : progress.zoom)
+        : null;
+    const normalizedRotation =
+      typeof progress.rotation === 'number' && !Number.isNaN(progress.rotation)
+        ? ((Math.round(progress.rotation) % 360) + 360) % 360
+        : 0;
+    const extras: string[] = [];
+    if (zoomPct !== null) {
+      extras.push(`缩放 ${zoomPct}%`);
+    }
+    if (normalizedRotation !== 0) {
+      extras.push(`旋转 ${normalizedRotation}°`);
+    }
+    const statusLabel =
+      doc.status === 'done'
+        ? '已看完'
+        : doc.status === 'reading' || doc.lastOpenedAt || zoomPct !== null
+          ? '已查看'
+          : '待查看';
+    const detail = extras.length > 0 ? extras.join(' · ') : undefined;
+    return {
+      percent,
+      label: detail ? `${statusLabel} · ${detail}` : statusLabel,
+      detail
+    };
+  }
 
   if (progressType === 'pdf_page' && progress.page) {
     const pageStr = progress.totalPages ? `P.${progress.page}/${progress.totalPages}` : `P.${progress.page}`;
@@ -168,10 +214,11 @@ export function formatReadingProgress(doc: DocumentRecord): {
     };
   }
 
-  if (progressType === 'line_number' && progress.line) {
+  const lineNo = progress.line ?? progress.lineNumber;
+  if (progressType === 'line_number' && lineNo) {
     return {
       percent,
-      label: `${percent}% · 第 ${progress.line} 行`
+      label: `${percent}% · 第 ${lineNo} 行`
     };
   }
 

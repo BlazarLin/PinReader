@@ -151,6 +151,7 @@ export class IngestService {
           fileType,
           category: defaultCategory,
           status: 'unread',
+          progressType: fileType === 'image' ? 'image_view' : undefined,
           linkStatus: 'ok',
           tagIds: req.tagIds,
           fileSize: stat.size,
@@ -317,6 +318,11 @@ export class IngestService {
 
     if (doc.fileType === 'pdf') {
       if (includeBinary !== false) {
+        const buf = readFileSync(doc.filePath);
+        payload.binary = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      }
+    } else if (doc.fileType === 'image') {
+      if (includeBinary === true) {
         const buf = readFileSync(doc.filePath);
         payload.binary = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
       }

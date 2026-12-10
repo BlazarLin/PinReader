@@ -45,7 +45,8 @@ const FILE_TYPE_META: Record<DocumentFileType, { label: string; className: strin
   md: { label: 'MD', className: 'bg-sky-50 text-sky-700 border-sky-200/80' },
   html: { label: 'HTML', className: 'bg-orange-50 text-orange-700 border-orange-200/80' },
   pdf: { label: 'PDF', className: 'bg-rose-50 text-rose-700 border-rose-200/80' },
-  txt: { label: 'TXT', className: 'bg-slate-100 text-slate-700 border-slate-200/90' }
+  txt: { label: 'TXT', className: 'bg-slate-100 text-slate-700 border-slate-200/90' },
+  image: { label: 'IMG', className: 'bg-teal-50 text-teal-700 border-teal-200/80' }
 };
 
 const CATEGORY_OPTIONS: Array<{ value: DocumentCategory; label: string }> = [
@@ -80,7 +81,7 @@ export function ReaderToolbar({
   const [copiedPath, setCopiedPath] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
 
-  const typeMeta = FILE_TYPE_META[doc.fileType];
+  const typeMeta = FILE_TYPE_META[doc.fileType] ?? FILE_TYPE_META.txt;
   const currentStatusMeta =
     STATUS_OPTIONS.find((s) => s.value === doc.status) ?? STATUS_OPTIONS[0];
 

@@ -21,6 +21,15 @@ const MATCHED_IN_LABELS: Record<SearchHit['matchedIn'][number], string> = {
   content: '正文'
 };
 
+const SEARCH_FILE_TYPE_OPTIONS: Array<{ value: DocumentFileType | 'all'; label: string }> = [
+  { value: 'all', label: '全部格式' },
+  { value: 'md', label: 'MD' },
+  { value: 'html', label: 'HTML' },
+  { value: 'pdf', label: 'PDF' },
+  { value: 'txt', label: 'TXT' },
+  { value: 'image', label: '图片' }
+];
+
 function renderHighlightedSnippet(snippet: string, query: string) {
   if (!snippet) return null;
 
@@ -277,18 +286,18 @@ export function SearchModal() {
         {/* Filter Chips */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-1">
-            {(['all', 'md', 'html', 'pdf', 'txt'] as const).map((ft) => (
+            {SEARCH_FILE_TYPE_OPTIONS.map((opt) => (
               <button
-                key={ft}
+                key={opt.value}
                 type="button"
-                onClick={() => setFileType(ft)}
+                onClick={() => setFileType(opt.value)}
                 className={`rounded-md px-2 py-0.5 font-medium transition ${
-                  fileType === ft
+                  fileType === opt.value
                     ? 'bg-indigo-600 text-white'
                     : 'bg-white text-slate-600 ring-1 ring-slate-200/80 hover:text-slate-900'
                 }`}
               >
-                {ft === 'all' ? '全部格式' : ft.toUpperCase()}
+                {opt.label}
               </button>
             ))}
           </div>
@@ -329,7 +338,7 @@ export function SearchModal() {
             <div className="space-y-1">
               {hits.map((hit, index) => {
                 const active = index === selectedIndex;
-                const fileMeta = FILE_TYPE_META[hit.fileType];
+                const fileMeta = FILE_TYPE_META[hit.fileType] ?? FILE_TYPE_META.txt;
                 const catMeta = CATEGORY_MAP[hit.category] ?? CATEGORY_MAP.uncategorized;
                 const statusMeta = STATUS_META[hit.status];
 

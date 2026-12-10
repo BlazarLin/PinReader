@@ -109,8 +109,8 @@ export function FolderImportModal() {
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-900">文件夹递归导入</h2>
               <p className="mt-0.5 truncate text-xs text-slate-500" title={folderImportState.dirPath}>
-                {folderImportState.dirPath} · 发现 {folderImportState.entries.length} 个文档（新增{' '}
-                {newCount}，已在库中 {existingCount}）
+                {folderImportState.dirPath} · 发现 {folderImportState.entries.length} 个文件（新增{' '}
+                {newCount}，已在库中 {existingCount} · 支持 MD / HTML / PDF / TXT / 图片）
               </p>
             </div>
           </div>
@@ -200,6 +200,7 @@ export function FolderImportModal() {
               <option value="html">HTML</option>
               <option value="pdf">PDF</option>
               <option value="txt">TXT</option>
+              <option value="image">图片（PNG/BMP/SVG/JPG 等）</option>
             </select>
             <button
               type="button"
@@ -233,7 +234,7 @@ export function FolderImportModal() {
             <div className="divide-y divide-slate-100">
               {filteredEntries.map((entry) => {
                 const checked = selectedPaths.has(entry.filePath);
-                const meta = FILE_TYPE_META[entry.fileType];
+                const meta = FILE_TYPE_META[entry.fileType] ?? FILE_TYPE_META.txt;
                 return (
                   <label
                     key={entry.filePath}

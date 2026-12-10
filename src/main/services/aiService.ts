@@ -256,7 +256,10 @@ export class AiService {
     if (!excerpt.trim()) {
       return {
         ok: false,
-        error: '无法提取文档正文内容（文件可能为空或不可读）。',
+        error:
+          doc.fileType === 'image'
+            ? '当前图片文件不包含可提取的文本内容，暂不支持纯文本摘要生成。'
+            : '无法提取文档正文内容（文件可能为空或不可读）。',
         documentId,
         bullets: [],
         oneLiner: '',
@@ -351,6 +354,15 @@ export class AiService {
 
     const bodyText = await extractText(doc.filePath, doc.fileType);
     const excerpt = bodyText.slice(0, MAX_PROMPT_DOC_CHARS);
+
+    if (doc.fileType === 'image' && !excerpt.trim() && !req.selectedText?.trim()) {
+      return {
+        ok: false,
+        error: '当前位图图片暂无可提取的文本内容，暂不支持纯文本问答。',
+        answer: '',
+        generatedAt: Date.now()
+      };
+    }
 
     const contextSections: string[] = [`文档标题：${doc.title}`];
     if (req.selectedText && req.selectedText.trim()) {
