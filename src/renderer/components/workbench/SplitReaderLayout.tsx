@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, Columns2, Equal, X } from 'lucide-react';
 import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
+import { FILE_TYPE_META } from './docMeta';
 import { ReaderPaneHost } from './ReaderPaneHost';
 
 export function SplitReaderLayout() {
   const documents = useWorkbenchStore((s) => s.documents);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const lastActiveDocTabId = useWorkbenchStore((s) => s.lastActiveDocTabId);
   const splitDocId = useWorkbenchStore((s) => s.splitDocId);
   const splitRatio = useWorkbenchStore((s) => s.splitRatio);
   const focusAnchor = useWorkbenchStore((s) => s.focusAnchor);
@@ -23,10 +25,12 @@ export function SplitReaderLayout() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [draggingDivider, setDraggingDivider] = useState(false);
 
-  const primaryDoc =
-    activeTabId !== 'home' ? documents.find((doc) => doc.id === activeTabId) ?? null : null;
+  const primaryDocId = activeTabId === 'home' ? lastActiveDocTabId : activeTabId;
+  const primaryDoc = primaryDocId
+    ? documents.find((doc) => doc.id === primaryDocId) ?? null
+    : null;
   const secondaryDoc =
-    splitDocId && splitDocId !== activeTabId
+    splitDocId && splitDocId !== primaryDocId
       ? documents.find((doc) => doc.id === splitDocId) ?? null
       : null;
 
@@ -99,7 +103,7 @@ export function SplitReaderLayout() {
             >
               {secondaryOptions.map((doc) => (
                 <option key={doc.id} value={doc.id}>
-                  右栏：[{doc.fileType.toUpperCase()}] {doc.title}
+                  右栏：[{FILE_TYPE_META[doc.fileType]?.short ?? doc.fileType.toUpperCase()}] {doc.title}
                 </option>
               ))}
             </select>

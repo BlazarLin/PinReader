@@ -165,13 +165,26 @@ export function TxtViewer({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
   const [scrollPercent, setScrollPercent] = useState<number>(doc.progress.percent ?? 0);
-  const [currentLine, setCurrentLine] = useState<number>(doc.progress.line ?? 1);
+  const [currentLine, setCurrentLine] = useState<number>(
+    doc.progress.line ?? doc.progress.lineNumber ?? 1
+  );
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const restoredKeyRef = useRef<string>('');
   const isProgrammaticScrollRef = useRef<boolean>(false);
+  const isRestoringRef = useRef<boolean>(true);
+  const userScrolledRef = useRef<boolean>(false);
+  const consumedFocusNonceRef = useRef<number>(0);
+  const restoreReleaseTimerRef = useRef<number | null>(null);
   const rafScrollRef = useRef<number | null>(null);
+
+  const latestProgressRef = useRef(doc.progress);
+  if (!userScrolledRef.current) {
+    latestProgressRef.current = doc.progress;
+  }
+  const latestFocusRequestRef = useRef(focusRequest);
+  latestFocusRequestRef.current = focusRequest;
 
   const onProgressChangeRef = useRef(onProgressChange);
   onProgressChangeRef.current = onProgressChange;
@@ -181,6 +194,17 @@ export function TxtViewer({
   onReadErrorRef.current = onReadError;
   const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
   onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
+
+  // Reset per-document progress state when doc.id changes
+  useEffect(() => {
+    isRestoringRef.current = true;
+    userScrolledRef.current = false;
+    consumedFocusNonceRef.current = 0;
+    restoredKeyRef.current = '';
+    latestProgressRef.current = doc.progress;
+    setScrollPercent(doc.progress.percent ?? 0);
+    setCurrentLine(doc.progress.line ?? doc.progress.lineNumber ?? 1);
+  }, [doc.id]);
 
   const handleToggleSearch = useCallback(() => {
     setSearchOpen((prev) => {
@@ -226,6 +250,7 @@ export function TxtViewer({
 
   useEffect(() => {
     let cancelled = false;
+    isRestoringRef.current = true;
     setLoading(true);
     setError(null);
 
@@ -241,6 +266,7 @@ export function TxtViewer({
         const msg = err instanceof Error ? err.message : '无法读取纯文本文件内容';
         setError(msg);
         setLoading(false);
+        isRestoringRef.current = false;
         onReadErrorRef.current?.(msg);
       });
 
@@ -314,50 +340,103 @@ export function TxtViewer({
     }
   }, [activeMatchIdx, matches, scrollToLine]);
 
-  // Restore saved reading position on load
+  // Restore saved reading position once lines are rendered to DOM, suppressing 0% overwrite
   useEffect(() => {
     if (loading || error || !scrollContainerRef.current) return;
     const key = `${doc.id}:${reloadVersion}:${localReloadTick}`;
     if (restoredKeyRef.current === key) return;
-    restoredKeyRef.current = key;
 
-    const timer = window.setTimeout(() => {
-      const container = scrollContainerRef.current;
-      if (!container) return;
+    let cancelled = false;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
 
-      if (focusRequest?.anchor) {
-        if (typeof focusRequest.anchor.line === 'number') {
-          scrollToLine(focusRequest.anchor.line, false);
-          return;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        const container = scrollContainerRef.current;
+        if (!container) return;
+
+        restoredKeyRef.current = key;
+        isRestoringRef.current = true;
+        isProgrammaticScrollRef.current = true;
+
+        const release = () => {
+          if (restoreReleaseTimerRef.current !== null) {
+            window.clearTimeout(restoreReleaseTimerRef.current);
+          }
+          restoreReleaseTimerRef.current = window.setTimeout(() => {
+            restoreReleaseTimerRef.current = null;
+            isRestoringRef.current = false;
+            isProgrammaticScrollRef.current = false;
+          }, 350);
+        };
+
+        const currentFocus = latestFocusRequestRef.current;
+        if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
+          consumedFocusNonceRef.current = currentFocus.nonce;
+          if (typeof currentFocus.anchor.line === 'number') {
+            scrollToLine(currentFocus.anchor.line, false);
+            setCurrentLine(Math.max(1, Math.min(lines.length, Math.round(currentFocus.anchor.line))));
+            release();
+            return;
+          }
+          if (typeof currentFocus.anchor.percent === 'number') {
+            const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+            container.scrollTop = Math.round(
+              (Math.min(100, Math.max(0, currentFocus.anchor.percent)) / 100) * maxScroll
+            );
+            release();
+            return;
+          }
         }
-        if (typeof focusRequest.anchor.percent === 'number') {
-          const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-          container.scrollTop = Math.round((focusRequest.anchor.percent / 100) * maxScroll);
-          return;
-        }
-      }
 
-      isProgrammaticScrollRef.current = true;
-      window.setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-      }, 350);
-
-      if (typeof doc.progress.line === 'number' && doc.progress.line > 1) {
-        scrollToLine(doc.progress.line, false);
-      } else if (typeof doc.progress.scrollTop === 'number' && doc.progress.scrollTop > 0) {
-        container.scrollTop = doc.progress.scrollTop;
-      } else if (typeof doc.progress.percent === 'number' && doc.progress.percent > 0) {
+        const progress = latestProgressRef.current;
+        const savedTop =
+          typeof progress.scrollY === 'number' && progress.scrollY > 0
+            ? progress.scrollY
+            : typeof progress.scrollTop === 'number' && progress.scrollTop > 0
+              ? progress.scrollTop
+              : undefined;
+        const savedPercent =
+          typeof progress.percent === 'number' && progress.percent > 0 ? progress.percent : undefined;
+        const savedLine = progress.line ?? progress.lineNumber;
         const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-        container.scrollTop = Math.round((Math.min(100, doc.progress.percent) / 100) * maxScroll);
-      }
-    }, 50);
 
-    return () => window.clearTimeout(timer);
-  }, [loading, error, doc.id, doc.progress, focusRequest, reloadVersion, localReloadTick, scrollToLine]);
+        if (savedTop !== undefined && maxScroll > 0) {
+          const clampedTop = Math.min(maxScroll, savedTop);
+          container.scrollTop = clampedTop;
+          const pct = Math.min(100, Math.max(0, Math.round((clampedTop / maxScroll) * 100)));
+          setScrollPercent(pct);
+          if (typeof savedLine === 'number' && savedLine >= 1) {
+            setCurrentLine(Math.min(lines.length, Math.round(savedLine)));
+          }
+        } else if (savedPercent !== undefined && maxScroll > 0) {
+          container.scrollTop = Math.round((Math.min(100, savedPercent) / 100) * maxScroll);
+          setScrollPercent(Math.min(100, Math.max(0, Math.round(savedPercent))));
+          if (typeof savedLine === 'number' && savedLine >= 1) {
+            setCurrentLine(Math.min(lines.length, Math.round(savedLine)));
+          }
+        } else if (typeof savedLine === 'number' && savedLine > 1) {
+          scrollToLine(savedLine, false);
+          setCurrentLine(Math.min(lines.length, Math.round(savedLine)));
+        }
+
+        release();
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+    };
+  }, [loading, error, doc.id, reloadVersion, localReloadTick, lines.length, scrollToLine]);
 
   // Respond to runtime focusRequest (e.g. clicking note anchor)
   useEffect(() => {
     if (!focusRequest?.anchor || loading || error) return;
+    if (focusRequest.nonce === consumedFocusNonceRef.current) return;
+    consumedFocusNonceRef.current = focusRequest.nonce;
     if (typeof focusRequest.anchor.line === 'number') {
       scrollToLine(focusRequest.anchor.line, true);
     } else if (typeof focusRequest.anchor.percent === 'number' && scrollContainerRef.current) {
@@ -375,12 +454,15 @@ export function TxtViewer({
   }, [focusRequest, loading, error, scrollToLine]);
 
   const handleScroll = useCallback(() => {
+    if (loading || isRestoringRef.current || isProgrammaticScrollRef.current) return;
     if (rafScrollRef.current !== null) return;
     rafScrollRef.current = window.requestAnimationFrame(() => {
       rafScrollRef.current = null;
+      if (isRestoringRef.current || isProgrammaticScrollRef.current) return;
       const container = scrollContainerRef.current;
       if (!container) return;
 
+      userScrolledRef.current = true;
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
       const top = container.scrollTop;
       const percent =
@@ -393,22 +475,30 @@ export function TxtViewer({
       setScrollPercent(percent);
       setCurrentLine(estimatedLine);
 
+      const nextProgress = {
+        line: estimatedLine,
+        lineNumber: estimatedLine,
+        percent,
+        scrollTop: Math.round(top),
+        scrollY: Math.round(top)
+      };
+      latestProgressRef.current = nextProgress;
+
       onProgressChangeRef.current?.({
         progressType: 'line_number',
-        progress: {
-          line: estimatedLine,
-          percent,
-          scrollTop: Math.round(top)
-        },
-        userInteracted: !isProgrammaticScrollRef.current
+        progress: nextProgress,
+        userInteracted: true
       });
     });
-  }, [lines.length]);
+  }, [loading, lines.length]);
 
   useEffect(() => {
     return () => {
       if (rafScrollRef.current !== null) {
         window.cancelAnimationFrame(rafScrollRef.current);
+      }
+      if (restoreReleaseTimerRef.current !== null) {
+        window.clearTimeout(restoreReleaseTimerRef.current);
       }
     };
   }, []);

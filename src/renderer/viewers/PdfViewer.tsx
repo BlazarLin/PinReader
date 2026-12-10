@@ -515,6 +515,11 @@ export function PdfViewer({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageRefsMap = useRef<Map<number, HTMLDivElement>>(new Map());
   const isProgrammaticScrollRef = useRef<boolean>(false);
+  const isRestoringRef = useRef<boolean>(true);
+  const userInteractedRef = useRef<boolean>(false);
+  const pendingRestorePageRef = useRef<number | null>(null);
+  const consumedFocusNonceRef = useRef<number>(0);
+  const restoreReleaseTimerRef = useRef<number | null>(null);
   const rafScrollRef = useRef<number | null>(null);
   const currentPageRef = useRef<number>(currentPage);
   currentPageRef.current = currentPage;
@@ -523,12 +528,37 @@ export function PdfViewer({
   const scaleRef = useRef<number>(scale);
   scaleRef.current = scale;
 
+  const latestProgressRef = useRef(doc.progress);
+  if (!userInteractedRef.current) {
+    latestProgressRef.current = doc.progress;
+  }
+  const latestFocusRequestRef = useRef(focusRequest);
+  latestFocusRequestRef.current = focusRequest;
+
   const onProgressChangeRef = useRef(onProgressChange);
   onProgressChangeRef.current = onProgressChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
   const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
   onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
+
+  // Synchronize saved page & zoom immediately when switching to another PDF document
+  useEffect(() => {
+    const savedPage = Math.max(1, doc.progress.page ?? 1);
+    const savedZoom =
+      typeof doc.progress.zoom === 'number' && doc.progress.zoom >= 0.5 && doc.progress.zoom <= 3
+        ? doc.progress.zoom
+        : 1;
+    isRestoringRef.current = true;
+    userInteractedRef.current = false;
+    consumedFocusNonceRef.current = 0;
+    pendingRestorePageRef.current = null;
+    latestProgressRef.current = doc.progress;
+    setCurrentPage(savedPage);
+    setPageInput(String(savedPage));
+    setScale(savedZoom);
+    setTotalPages(doc.progress.totalPages ?? 0);
+  }, [doc.id]);
 
   const registerPageRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
     if (el) {
@@ -542,14 +572,19 @@ export function PdfViewer({
     if (numPages <= 0) return;
     const clampedPage = Math.min(numPages, Math.max(1, page));
     const percent = Math.min(100, Math.max(0, Math.round((clampedPage / numPages) * 100)));
+    const nextProgress = {
+      page: clampedPage,
+      totalPages: numPages,
+      percent,
+      zoom: Math.round(zoom * 100) / 100
+    };
+    if (userInteracted) {
+      userInteractedRef.current = true;
+      latestProgressRef.current = nextProgress;
+    }
     onProgressChangeRef.current?.({
       progressType: 'pdf_page',
-      progress: {
-        page: clampedPage,
-        totalPages: numPages,
-        percent,
-        zoom: Math.round(zoom * 100) / 100
-      },
+      progress: nextProgress,
       userInteracted
     });
   }, []);
@@ -583,6 +618,8 @@ export function PdfViewer({
   useEffect(() => {
     let cancelled = false;
     let loadedDoc: PDFDocumentProxy | null = null;
+    isRestoringRef.current = true;
+    pendingRestorePageRef.current = null;
     setLoading(true);
     setError(null);
     setPdfDoc(null);
@@ -634,38 +671,37 @@ export function PdfViewer({
           // outline is optional
         }
 
-        const startPage = Math.min(
-          numPages,
-          Math.max(1, focusRequest?.anchor.page ?? doc.progress.page ?? 1)
-        );
+        if (cancelled) return;
+
+        const progress = latestProgressRef.current;
+        const currentFocus = latestFocusRequestRef.current;
+        let desiredPage = progress.page ?? 1;
+        if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
+          consumedFocusNonceRef.current = currentFocus.nonce;
+          if (typeof currentFocus.anchor.page === 'number') {
+            desiredPage = currentFocus.anchor.page;
+          } else if (typeof currentFocus.anchor.percent === 'number' && numPages > 0) {
+            desiredPage = Math.max(1, Math.round((currentFocus.anchor.percent / 100) * numPages));
+          }
+        }
+
+        const startPage = Math.min(numPages, Math.max(1, Math.round(desiredPage)));
         const restoredZoom =
-          typeof doc.progress.zoom === 'number' && doc.progress.zoom >= 0.5 && doc.progress.zoom <= 3
-            ? doc.progress.zoom
+          typeof progress.zoom === 'number' && progress.zoom >= 0.5 && progress.zoom <= 3
+            ? progress.zoom
             : 1;
+
         setScale(restoredZoom);
         setCurrentPage(startPage);
         setPageInput(String(startPage));
+        pendingRestorePageRef.current = startPage;
         setLoading(false);
-
-        // Scroll to restored page in continuous mode once pages mount
-        if (startPage > 1) {
-          window.setTimeout(() => {
-            if (cancelled) return;
-            const el = pageRefsMap.current.get(startPage);
-            if (el) {
-              isProgrammaticScrollRef.current = true;
-              el.scrollIntoView({ behavior: 'auto', block: 'start' });
-              window.setTimeout(() => {
-                isProgrammaticScrollRef.current = false;
-              }, 350);
-            }
-          }, 80);
-        }
       } catch (err: unknown) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : 'PDF 文档加载失败';
         setError(msg);
         setLoading(false);
+        isRestoringRef.current = false;
         onReadErrorRef.current?.(msg);
       }
     };
@@ -680,9 +716,58 @@ export function PdfViewer({
     };
   }, [doc.id, reloadVersion, localReloadTick]);
 
+  // Restore scroll position to target page after page placeholders mount, suppressing page-1 overwrite
+  useEffect(() => {
+    if (loading || !pdfDoc || pendingRestorePageRef.current === null) return;
+    const targetPage = pendingRestorePageRef.current;
+    let cancelled = false;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+
+    const releaseRestoreLock = (delayMs: number) => {
+      if (restoreReleaseTimerRef.current !== null) {
+        window.clearTimeout(restoreReleaseTimerRef.current);
+      }
+      restoreReleaseTimerRef.current = window.setTimeout(() => {
+        restoreReleaseTimerRef.current = null;
+        isRestoringRef.current = false;
+        isProgrammaticScrollRef.current = false;
+      }, delayMs);
+    };
+
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        pendingRestorePageRef.current = null;
+
+        if (viewMode === 'continuous' && targetPage > 1) {
+          const el = pageRefsMap.current.get(targetPage);
+          if (el) {
+            isRestoringRef.current = true;
+            isProgrammaticScrollRef.current = true;
+            el.scrollIntoView({ behavior: 'auto', block: 'start' });
+            releaseRestoreLock(450);
+            return;
+          }
+        } else if (viewMode === 'single' && scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = 0;
+        }
+        releaseRestoreLock(200);
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+    };
+  }, [loading, pdfDoc, viewMode]);
+
   // Respond to runtime focusRequest.anchor.page
   useEffect(() => {
     if (!focusRequest?.anchor || !pdfDoc || loading) return;
+    if (focusRequest.nonce === consumedFocusNonceRef.current) return;
+    consumedFocusNonceRef.current = focusRequest.nonce;
     if (typeof focusRequest.anchor.page === 'number') {
       jumpToPage(focusRequest.anchor.page, true, true);
     } else if (typeof focusRequest.anchor.percent === 'number' && totalPages > 0) {
@@ -693,11 +778,14 @@ export function PdfViewer({
 
   // Continuous scroll tracking -> determine currently visible page
   const handleScroll = useCallback(() => {
-    if (viewMode !== 'continuous' || isProgrammaticScrollRef.current) return;
+    if (viewMode !== 'continuous' || loading || isRestoringRef.current || isProgrammaticScrollRef.current) {
+      return;
+    }
     if (rafScrollRef.current !== null) return;
 
     rafScrollRef.current = window.requestAnimationFrame(() => {
       rafScrollRef.current = null;
+      if (isRestoringRef.current || isProgrammaticScrollRef.current) return;
       const container = scrollContainerRef.current;
       if (!container || totalPagesRef.current <= 0) return;
 
@@ -721,12 +809,15 @@ export function PdfViewer({
         emitProgress(bestPage, totalPagesRef.current, scaleRef.current, true);
       }
     });
-  }, [viewMode, emitProgress]);
+  }, [viewMode, loading, emitProgress]);
 
   useEffect(() => {
     return () => {
       if (rafScrollRef.current !== null) {
         window.cancelAnimationFrame(rafScrollRef.current);
+      }
+      if (restoreReleaseTimerRef.current !== null) {
+        window.clearTimeout(restoreReleaseTimerRef.current);
       }
     };
   }, []);
@@ -761,7 +852,14 @@ export function PdfViewer({
   }, []);
 
   const handleToggleViewMode = useCallback(() => {
-    setViewMode((prev) => (prev === 'continuous' ? 'single' : 'continuous'));
+    setViewMode((prev) => {
+      const next = prev === 'continuous' ? 'single' : 'continuous';
+      if (next === 'continuous') {
+        isRestoringRef.current = true;
+        pendingRestorePageRef.current = currentPageRef.current;
+      }
+      return next;
+    });
   }, []);
 
   // Register PDF inline controls into the single-row 36px ReaderToolbar

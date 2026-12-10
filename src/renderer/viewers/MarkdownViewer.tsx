@@ -305,14 +305,27 @@ export function MarkdownViewer({
   const [tocOpen, setTocOpen] = useState<boolean>(() =>
     isSplitView ? false : readStoredTocPreference()
   );
-  const [activeHeadingId, setActiveHeadingId] = useState<string>('');
+  const [activeHeadingId, setActiveHeadingId] = useState<string>(doc.progress.headingId ?? '');
   const [scrollPercent, setScrollPercent] = useState<number>(doc.progress.percent ?? 0);
+  const [mermaidReady, setMermaidReady] = useState<boolean>(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const restoredDocKeyRef = useRef<string>('');
   const isProgrammaticScrollRef = useRef<boolean>(false);
+  const isRestoringRef = useRef<boolean>(true);
+  const userScrolledRef = useRef<boolean>(false);
+  const consumedFocusNonceRef = useRef<number>(0);
   const rafScrollRef = useRef<number | null>(null);
+  const restoreReleaseTimerRef = useRef<number | null>(null);
+  const recalibrateTimerRef = useRef<number | null>(null);
+
+  const latestProgressRef = useRef(doc.progress);
+  if (!userScrolledRef.current) {
+    latestProgressRef.current = doc.progress;
+  }
+  const latestFocusRequestRef = useRef(focusRequest);
+  latestFocusRequestRef.current = focusRequest;
 
   const onProgressChangeRef = useRef(onProgressChange);
   onProgressChangeRef.current = onProgressChange;
@@ -322,6 +335,17 @@ export function MarkdownViewer({
   onReadErrorRef.current = onReadError;
   const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
   onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
+
+  // Reset per-document progress refs & UI state when doc.id changes
+  useEffect(() => {
+    isRestoringRef.current = true;
+    userScrolledRef.current = false;
+    consumedFocusNonceRef.current = 0;
+    restoredDocKeyRef.current = '';
+    latestProgressRef.current = doc.progress;
+    setScrollPercent(doc.progress.percent ?? 0);
+    setActiveHeadingId(doc.progress.headingId ?? '');
+  }, [doc.id]);
 
   // Collapse TOC automatically when entering split view to protect reading width
   useEffect(() => {
@@ -347,7 +371,10 @@ export function MarkdownViewer({
   // Read markdown text from disk via IPC
   useEffect(() => {
     let cancelled = false;
+    isRestoringRef.current = true;
+    userScrolledRef.current = false;
     setLoading(true);
+    setMermaidReady(false);
     setError(null);
 
     api.docs
@@ -362,6 +389,7 @@ export function MarkdownViewer({
         const message = err instanceof Error ? err.message : '无法读取 Markdown 文件内容';
         setError(message);
         setLoading(false);
+        setMermaidReady(true);
         onReadErrorRef.current?.(message);
       });
 
@@ -375,45 +403,62 @@ export function MarkdownViewer({
     [content, doc.id]
   );
 
-  // Render Mermaid diagrams after HTML is injected into DOM
+  // Render Mermaid diagrams after HTML is injected into DOM, then mark layout ready for scroll restore
   useEffect(() => {
-    if (loading || error || !contentRef.current) return;
+    if (loading || error) {
+      setMermaidReady(false);
+      return;
+    }
     const container = contentRef.current;
+    if (!container) {
+      setMermaidReady(true);
+      return;
+    }
     const blocks = Array.from(container.querySelectorAll<HTMLElement>('.md-mermaid-block'));
-    if (blocks.length === 0) return;
+    if (blocks.length === 0) {
+      setMermaidReady(true);
+      return;
+    }
 
     let cancelled = false;
+    setMermaidReady(false);
     ensureMermaidInit();
 
     const renderBlocks = async () => {
-      for (let i = 0; i < blocks.length; i++) {
-        if (cancelled) return;
-        const block = blocks[i];
-        const encoded = block.dataset.mermaidSource ?? '';
-        let source = '';
-        try {
-          source = decodeURIComponent(encoded);
-        } catch {
-          source = encoded;
-        }
-        const renderId = `mmd-${++mermaidRenderSeq}-${i}`;
-        try {
-          const { svg, bindFunctions } = await mermaid.render(renderId, source);
+      try {
+        for (let i = 0; i < blocks.length; i++) {
           if (cancelled) return;
-          block.innerHTML = `<div class="md-mermaid-svg">${svg}</div>`;
-          const svgContainer = block.querySelector('.md-mermaid-svg');
-          if (svgContainer && bindFunctions) {
-            bindFunctions(svgContainer);
+          const block = blocks[i];
+          const encoded = block.dataset.mermaidSource ?? '';
+          let source = '';
+          try {
+            source = decodeURIComponent(encoded);
+          } catch {
+            source = encoded;
           }
-        } catch (err: unknown) {
-          if (cancelled) return;
-          // Clean up any temporary error element Mermaid appended to body
-          document.getElementById(`d${renderId}`)?.remove();
-          document.getElementById(renderId)?.remove();
-          const errMsg = err instanceof Error ? err.message : '语法解析失败';
-          block.innerHTML =
-            `<div class="md-mermaid-fallback-badge">Mermaid 渲染失败（${escapeHtml(errMsg.slice(0, 80))}），已回退源码</div>` +
-            `<pre class="md-mermaid-fallback-pre"><code>${escapeHtml(source)}</code></pre>`;
+          const renderId = `mmd-${++mermaidRenderSeq}-${i}`;
+          try {
+            const { svg, bindFunctions } = await mermaid.render(renderId, source);
+            if (cancelled) return;
+            block.innerHTML = `<div class="md-mermaid-svg">${svg}</div>`;
+            const svgContainer = block.querySelector('.md-mermaid-svg');
+            if (svgContainer && bindFunctions) {
+              bindFunctions(svgContainer);
+            }
+          } catch (err: unknown) {
+            if (cancelled) return;
+            // Clean up any temporary error element Mermaid appended to body
+            document.getElementById(`d${renderId}`)?.remove();
+            document.getElementById(renderId)?.remove();
+            const errMsg = err instanceof Error ? err.message : '语法解析失败';
+            block.innerHTML =
+              `<div class="md-mermaid-fallback-badge">Mermaid 渲染失败（${escapeHtml(errMsg.slice(0, 80))}），已回退源码</div>` +
+              `<pre class="md-mermaid-fallback-pre"><code>${escapeHtml(source)}</code></pre>`;
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setMermaidReady(true);
         }
       }
     };
@@ -426,14 +471,45 @@ export function MarkdownViewer({
 
   // Helper to scroll to a heading or percent anchor
   const scrollToAnchor = useCallback(
-    (anchor: NoteAnchor, smooth = true) => {
+    (anchor: NoteAnchor, smooth = true, userInitiated = false) => {
       const scrollEl = scrollContainerRef.current;
       const bodyEl = contentRef.current;
       if (!scrollEl || !bodyEl) return;
 
+      if (userInitiated) {
+        userScrolledRef.current = true;
+        if (recalibrateTimerRef.current !== null) {
+          window.clearTimeout(recalibrateTimerRef.current);
+          recalibrateTimerRef.current = null;
+        }
+      }
+
       isProgrammaticScrollRef.current = true;
       window.setTimeout(() => {
         isProgrammaticScrollRef.current = false;
+        if (userInitiated && scrollContainerRef.current) {
+          const el = scrollContainerRef.current;
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+          const currentTop = el.scrollTop;
+          const percent =
+            maxScroll <= 0
+              ? 100
+              : Math.min(100, Math.max(0, Math.round((currentTop / maxScroll) * 100)));
+          setScrollPercent(percent);
+          const nextProgress = {
+            percent,
+            scrollTop: Math.round(currentTop),
+            scrollY: Math.round(currentTop),
+            headingId: anchor.headingId,
+            headingText: anchor.headingText
+          };
+          latestProgressRef.current = nextProgress;
+          onProgressChangeRef.current?.({
+            progressType: anchor.headingId ? 'heading_anchor' : 'scroll_percent',
+            progress: nextProgress,
+            userInteracted: true
+          });
+        }
       }, 450);
 
       if (anchor.headingId) {
@@ -459,29 +535,54 @@ export function MarkdownViewer({
     []
   );
 
-  // Restore saved reading position once content loads for this document
+  // Restore saved reading position once content & Mermaid diagrams have rendered to DOM
   useEffect(() => {
-    if (loading || error || !scrollContainerRef.current || !contentRef.current) return;
+    if (loading || error || !mermaidReady || !scrollContainerRef.current || !contentRef.current) {
+      return;
+    }
     const restoreKey = `${doc.id}:${reloadVersion}:${localReloadTick}`;
     if (restoredDocKeyRef.current === restoreKey) return;
-    restoredDocKeyRef.current = restoreKey;
 
-    const timer = window.setTimeout(() => {
-      const scrollEl = scrollContainerRef.current;
-      const bodyEl = contentRef.current;
-      if (!scrollEl || !bodyEl) return;
+    let cancelled = false;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
 
-      if (focusRequest?.anchor) {
-        scrollToAnchor(focusRequest.anchor, false);
+    const applySavedPosition = (scrollEl: HTMLDivElement, bodyEl: HTMLDivElement) => {
+      const currentFocus = latestFocusRequestRef.current;
+      if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
+        consumedFocusNonceRef.current = currentFocus.nonce;
+        scrollToAnchor(currentFocus.anchor, false);
         return;
       }
 
-      isProgrammaticScrollRef.current = true;
-      window.setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-      }, 350);
+      const { headingId, scrollTop, scrollY, percent } = latestProgressRef.current;
+      const savedTop =
+        typeof scrollY === 'number' && scrollY > 0
+          ? scrollY
+          : typeof scrollTop === 'number' && scrollTop > 0
+            ? scrollTop
+            : undefined;
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
 
-      const { headingId, scrollTop, percent } = doc.progress;
+      if (typeof percent === 'number' && percent > 0 && maxScroll > 0) {
+        const targetTop =
+          savedTop !== undefined && savedTop <= maxScroll
+            ? savedTop
+            : Math.round((Math.min(100, percent) / 100) * maxScroll);
+        scrollEl.scrollTop = targetTop;
+        setScrollPercent(Math.min(100, Math.max(0, Math.round(percent))));
+        if (headingId) setActiveHeadingId(headingId);
+        return;
+      }
+
+      if (savedTop !== undefined && maxScroll > 0) {
+        const clampedTop = Math.min(maxScroll, savedTop);
+        scrollEl.scrollTop = clampedTop;
+        setScrollPercent(Math.min(100, Math.max(0, Math.round((clampedTop / maxScroll) * 100))));
+        if (headingId) setActiveHeadingId(headingId);
+        return;
+      }
+
       if (headingId) {
         const headingEl = bodyEl.querySelector<HTMLElement>(
           `[data-heading-slug="${CSS.escape(headingId)}"]`
@@ -489,36 +590,87 @@ export function MarkdownViewer({
         if (headingEl) {
           headingEl.scrollIntoView({ behavior: 'auto', block: 'start' });
           setActiveHeadingId(headingId);
-          return;
         }
       }
+    };
 
-      if (typeof scrollTop === 'number' && scrollTop > 0) {
-        scrollEl.scrollTop = scrollTop;
-      } else if (typeof percent === 'number' && percent > 0) {
-        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-        scrollEl.scrollTop = Math.round((Math.min(100, percent) / 100) * maxScroll);
+    const scheduleRelease = (delayMs: number) => {
+      if (restoreReleaseTimerRef.current !== null) {
+        window.clearTimeout(restoreReleaseTimerRef.current);
       }
-    }, 60);
+      restoreReleaseTimerRef.current = window.setTimeout(() => {
+        restoreReleaseTimerRef.current = null;
+        isRestoringRef.current = false;
+        isProgrammaticScrollRef.current = false;
+      }, delayMs);
+    };
 
-    return () => window.clearTimeout(timer);
-  }, [loading, error, doc.id, doc.progress, focusRequest, reloadVersion, localReloadTick, scrollToAnchor]);
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        const scrollEl = scrollContainerRef.current;
+        const bodyEl = contentRef.current;
+        if (!scrollEl || !bodyEl) return;
+
+        restoredDocKeyRef.current = restoreKey;
+        isRestoringRef.current = true;
+        isProgrammaticScrollRef.current = true;
+        applySavedPosition(scrollEl, bodyEl);
+        scheduleRelease(320);
+
+        // One-shot recalibration after lazy images finish expanding layout (skipped if user scrolled)
+        if (recalibrateTimerRef.current !== null) {
+          window.clearTimeout(recalibrateTimerRef.current);
+        }
+        recalibrateTimerRef.current = window.setTimeout(() => {
+          recalibrateTimerRef.current = null;
+          if (cancelled || userScrolledRef.current) return;
+          const el = scrollContainerRef.current;
+          const body = contentRef.current;
+          if (!el || !body) return;
+          const { percent, scrollTop, scrollY, headingId } = latestProgressRef.current;
+          if (
+            (typeof percent === 'number' && percent > 0) ||
+            (typeof scrollY === 'number' && scrollY > 0) ||
+            (typeof scrollTop === 'number' && scrollTop > 0) ||
+            Boolean(headingId)
+          ) {
+            isRestoringRef.current = true;
+            isProgrammaticScrollRef.current = true;
+            applySavedPosition(el, body);
+            scheduleRelease(260);
+          }
+        }, 220);
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+    };
+  }, [loading, error, mermaidReady, doc.id, reloadVersion, localReloadTick, scrollToAnchor]);
 
   // Respond to runtime focusAnchor changes (e.g. clicking a note excerpt)
   useEffect(() => {
-    if (!focusRequest?.anchor || loading || error) return;
+    if (!focusRequest?.anchor || loading || error || !mermaidReady) return;
+    if (focusRequest.nonce === consumedFocusNonceRef.current) return;
+    consumedFocusNonceRef.current = focusRequest.nonce;
     scrollToAnchor(focusRequest.anchor, true);
-  }, [focusRequest, loading, error, scrollToAnchor]);
+  }, [focusRequest, loading, error, mermaidReady, scrollToAnchor]);
 
-  // Track scroll progress & active heading
+  // Track scroll progress & active heading (strictly suppressed during initial load/restore)
   const handleScroll = useCallback(() => {
+    if (isRestoringRef.current || isProgrammaticScrollRef.current) return;
     if (rafScrollRef.current !== null) return;
     rafScrollRef.current = window.requestAnimationFrame(() => {
       rafScrollRef.current = null;
+      if (isRestoringRef.current || isProgrammaticScrollRef.current) return;
       const scrollEl = scrollContainerRef.current;
       const bodyEl = contentRef.current;
       if (!scrollEl || !bodyEl) return;
 
+      userScrolledRef.current = true;
       const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
       const currentTop = scrollEl.scrollTop;
       const percent =
@@ -544,23 +696,41 @@ export function MarkdownViewer({
         setActiveHeadingId(currentHeadingId);
       }
 
+      const nextProgress = {
+        percent,
+        scrollTop: Math.round(currentTop),
+        scrollY: Math.round(currentTop),
+        headingId: currentHeadingId || undefined,
+        headingText: currentHeadingText || undefined
+      };
+      latestProgressRef.current = nextProgress;
+
       onProgressChangeRef.current?.({
         progressType: currentHeadingId ? 'heading_anchor' : 'scroll_percent',
-        progress: {
-          percent,
-          scrollTop: Math.round(currentTop),
-          headingId: currentHeadingId || undefined,
-          headingText: currentHeadingText || undefined
-        },
-        userInteracted: !isProgrammaticScrollRef.current
+        progress: nextProgress,
+        userInteracted: true
       });
     });
+  }, []);
+
+  const handleUserPointerOrWheel = useCallback(() => {
+    userScrolledRef.current = true;
+    if (recalibrateTimerRef.current !== null) {
+      window.clearTimeout(recalibrateTimerRef.current);
+      recalibrateTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
     return () => {
       if (rafScrollRef.current !== null) {
         window.cancelAnimationFrame(rafScrollRef.current);
+      }
+      if (restoreReleaseTimerRef.current !== null) {
+        window.clearTimeout(restoreReleaseTimerRef.current);
+      }
+      if (recalibrateTimerRef.current !== null) {
+        window.clearTimeout(recalibrateTimerRef.current);
       }
     };
   }, []);
@@ -609,7 +779,7 @@ export function MarkdownViewer({
         if (href.startsWith('#')) {
           e.preventDefault();
           const slug = safeDecodeSegment(href.slice(1));
-          scrollToAnchor({ type: 'heading', headingId: slug }, true);
+          scrollToAnchor({ type: 'heading', headingId: slug }, true, true);
         }
       }
     },
@@ -681,7 +851,11 @@ export function MarkdownViewer({
                     key={h.id}
                     type="button"
                     onClick={() =>
-                      scrollToAnchor({ type: 'heading', headingId: h.id, headingText: h.text }, true)
+                      scrollToAnchor(
+                        { type: 'heading', headingId: h.id, headingText: h.text },
+                        true,
+                        true
+                      )
                     }
                     className={`block w-full truncate rounded-md py-1.5 pr-2 text-left text-xs transition ${indentClass} ${
                       isActive
@@ -701,6 +875,8 @@ export function MarkdownViewer({
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
+          onWheel={handleUserPointerOrWheel}
+          onPointerDown={handleUserPointerOrWheel}
           className="min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8"
         >
           {loading ? (

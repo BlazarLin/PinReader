@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { WorkbenchShortcutAction } from '@shared/ipc';
 import { api } from '@renderer/lib/api';
 import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
@@ -19,9 +19,12 @@ import { DocumentListPage } from '@renderer/pages/DocumentListPage';
 export function App() {
   const initialize = useWorkbenchStore((s) => s.initialize);
   const dispose = useWorkbenchStore((s) => s.dispose);
+  const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const lastActiveDocTabId = useWorkbenchStore((s) => s.lastActiveDocTabId);
   const sidebarView = useWorkbenchStore((s) => s.sidebarView);
   const readerFocusMode = useWorkbenchStore((s) => s.readerFocusMode);
+  const readerContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void initialize();
@@ -151,6 +154,21 @@ export function App() {
   }, []);
 
   const isReading = activeTabId !== 'home';
+  const shouldKeepReaderMounted =
+    isReading || (tabs.length > 0 && Boolean(lastActiveDocTabId));
+
+  // Prevent keyboard focus from lingering inside the hidden kept-alive reader when switching to Home
+  useEffect(() => {
+    if (!isReading) {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        readerContainerRef.current?.contains(active)
+      ) {
+        active.blur();
+      }
+    }
+  }, [isReading]);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#f8fafc] text-slate-900">
@@ -160,15 +178,25 @@ export function App() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
 
-        <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-          {activeTabId === 'home' ? (
-            sidebarView === 'home' ? (
-              <DashboardPage />
-            ) : (
-              <DocumentListPage />
-            )
-          ) : (
-            <SplitReaderLayout />
+        <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          {!isReading && (
+            <div className="relative z-10 h-full w-full">
+              {sidebarView === 'home' ? <DashboardPage /> : <DocumentListPage />}
+            </div>
+          )}
+
+          {shouldKeepReaderMounted && (
+            <div
+              ref={readerContainerRef}
+              aria-hidden={!isReading}
+              className={
+                isReading
+                  ? 'absolute inset-0 z-10'
+                  : 'pointer-events-none invisible absolute inset-0 z-0 select-none'
+              }
+            >
+              <SplitReaderLayout />
+            </div>
           )}
         </main>
       </div>

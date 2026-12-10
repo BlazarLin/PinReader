@@ -23,6 +23,7 @@ import { MarkdownViewer } from '@renderer/viewers/MarkdownViewer';
 import { HtmlViewer } from '@renderer/viewers/HtmlViewer';
 import { PdfViewer } from '@renderer/viewers/PdfViewer';
 import { TxtViewer } from '@renderer/viewers/TxtViewer';
+import { ImageViewer } from '@renderer/viewers/ImageViewer';
 import type {
   ViewerFocusRequest,
   ViewerProgressUpdate,
@@ -48,6 +49,7 @@ export interface DocumentReaderPaneProps {
 function defaultProgressTypeForFile(fileType: DocumentFileType): ProgressType {
   if (fileType === 'pdf') return 'pdf_page';
   if (fileType === 'txt') return 'line_number';
+  if (fileType === 'image') return 'image_view';
   return 'scroll_percent';
 }
 
@@ -113,6 +115,15 @@ export function DocumentReaderPane({
   } | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
   const focusNonceRef = useRef<number>(initialFocusAnchor ? 1 : 0);
+  const isMountedRef = useRef<boolean>(true);
+  const saveSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Sync local doc whenever upstream prop updates
   useEffect(() => {
@@ -170,7 +181,7 @@ export function DocumentReaderPane({
     setFocusRequest({ anchor: initialFocusAnchor, nonce: focusNonceRef.current });
   }, [initialFocusAnchor, doc.id]);
 
-  // Flush any pending debounced progress immediately
+  // Flush any pending debounced progress immediately with synchronous optimistic sync to store
   const flushPendingProgress = useCallback(() => {
     if (debounceTimerRef.current !== null) {
       window.clearTimeout(debounceTimerRef.current);
@@ -180,15 +191,41 @@ export function DocumentReaderPane({
     if (!pending) return;
     pendingSaveRef.current = null;
 
+    const seq = ++saveSeqRef.current;
+
+    // Synchronously propagate latest progress to parent store (Zustand) before async IPC resolves,
+    // so switching tabs and returning within the debounce window never loses or reverts progress.
+    const active = currentDocRef.current;
+    if (active.id === pending.documentId) {
+      const nextStatus =
+        pending.autoMarkReading && active.status === 'unread' ? 'reading' : active.status;
+      const optimisticDoc: DocumentRecord = {
+        ...active,
+        status: nextStatus,
+        progressType: pending.progressType,
+        progress: { ...pending.progress },
+        updatedAt: Date.now()
+      };
+      currentDocRef.current = optimisticDoc;
+      if (isMountedRef.current) {
+        setCurrentDoc(optimisticDoc);
+      }
+      onDocumentUpdatedRef.current?.(optimisticDoc);
+    }
+
     void api.docs
       .updateProgress(pending)
       .then((updated) => {
-        if (updated) {
-          if (currentDocRef.current.id === updated.id) {
-            setCurrentDoc(updated);
-          }
-          onDocumentUpdatedRef.current?.(updated);
+        if (!updated) return;
+        const hasNewerPending =
+          pendingSaveRef.current !== null && pendingSaveRef.current.documentId === updated.id;
+        if (seq !== saveSeqRef.current || hasNewerPending) {
+          return;
         }
+        if (isMountedRef.current && currentDocRef.current.id === updated.id) {
+          setCurrentDoc(updated);
+        }
+        onDocumentUpdatedRef.current?.(updated);
       })
       .catch(() => {
         // non-fatal persistence error
@@ -265,9 +302,10 @@ export function DocumentReaderPane({
         flushPendingProgress();
       }, 800);
 
-      // Check near-completion threshold (>= 95% or PDF last page)
+      // Check near-completion threshold (>= 95% or PDF last page; skipped for image viewer)
       if (
         !completePromptDismissed &&
+        activeDoc.fileType !== 'image' &&
         activeDoc.status !== 'done' &&
         activeDoc.status !== 'archived'
       ) {
@@ -500,6 +538,8 @@ export function DocumentReaderPane({
         return <PdfViewer {...commonProps} />;
       case 'txt':
         return <TxtViewer {...commonProps} />;
+      case 'image':
+        return <ImageViewer {...commonProps} />;
       default:
         return <TxtViewer {...commonProps} />;
     }

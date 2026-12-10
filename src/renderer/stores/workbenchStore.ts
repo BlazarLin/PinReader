@@ -104,6 +104,24 @@ function clampSplitRatio(ratio: number): number {
   return Math.max(25, Math.min(75, Math.round(ratio)));
 }
 
+function resolveNextLastActiveDocTabId(
+  currentLast: string | null,
+  activeTabId: 'home' | string,
+  tabs: ReaderTabState[],
+  preferredFallback?: string | null
+): string | null {
+  if (activeTabId !== 'home') {
+    return activeTabId;
+  }
+  if (currentLast && tabs.some((t) => t.documentId === currentLast)) {
+    return currentLast;
+  }
+  if (preferredFallback && tabs.some((t) => t.documentId === preferredFallback)) {
+    return preferredFallback;
+  }
+  return tabs[tabs.length - 1]?.documentId ?? null;
+}
+
 export interface WorkbenchStoreState {
   // Core domain data
   documents: DocumentRecord[];
@@ -128,6 +146,7 @@ export interface WorkbenchStoreState {
   // Multi-tab & split pane state
   tabs: ReaderTabState[];
   activeTabId: 'home' | string;
+  lastActiveDocTabId: string | null;
   splitDocId: string | null;
   splitRatio: number;
   focusAnchor: FocusAnchorState | null;
@@ -256,6 +275,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   tabs: [],
   activeTabId: 'home',
+  lastActiveDocTabId: null,
   splitDocId: null,
   splitRatio: 50,
   focusAnchor: null,
@@ -331,6 +351,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         directories,
         tabs: validTabs,
         activeTabId: restoredActiveTabId,
+        lastActiveDocTabId: restoredActiveTabId !== 'home' ? restoredActiveTabId : null,
         splitDocId: restoredSplitDocId,
         sidebarCollapsed: Boolean(session.sidebarCollapsed),
         sidebarView: session.activeView === 'library' ? 'all' : 'home',
@@ -486,12 +507,14 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   setSidebarView: (view) => {
-    set({
+    set((state) => ({
       sidebarView: view,
       activeTabId: 'home',
+      lastActiveDocTabId:
+        state.activeTabId !== 'home' ? state.activeTabId : state.lastActiveDocTabId,
       readerFocusMode: false,
       readingSidebarOpen: false
-    });
+    }));
     get().scheduleSessionPersist();
   },
 
@@ -643,12 +666,18 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             state.activeTabId === id
               ? (tabs[tabs.length - 1]?.documentId ?? 'home')
               : state.activeTabId;
+          const lastActiveDocTabId = resolveNextLastActiveDocTabId(
+            state.lastActiveDocTabId === id ? null : state.lastActiveDocTabId,
+            activeTabId,
+            tabs
+          );
           const splitDocId = state.splitDocId === id ? null : state.splitDocId;
           return {
             documents,
             directories: buildDirectoriesFromDocuments(documents),
             tabs,
             activeTabId,
+            lastActiveDocTabId,
             splitDocId,
             readerFocusMode: activeTabId === 'home' ? false : state.readerFocusMode,
             readingSidebarOpen: activeTabId === 'home' ? false : state.readingSidebarOpen
@@ -834,7 +863,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       get().pushToast({
         tone: 'warning',
         title: `已跳过 ${nonDirSkipped.length} 个不支持或无效的文件`,
-        description: '当前支持 .md / .markdown / .html / .htm / .pdf / .txt'
+        description: '当前支持 MD / HTML / PDF / TXT / 图片（PNG/BMP/SVG/JPG 等）'
       });
     }
   },
@@ -886,8 +915,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       if (scanned.entries.length === 0) {
         get().pushToast({
           tone: 'warning',
-          title: '未扫描到支持的文档',
-          description: `目录 ${dirPath} 中没有 .md / .html / .pdf / .txt 文件`
+          title: '未扫描到支持的文档或图片',
+          description: `目录 ${dirPath} 中没有支持的 MD / HTML / PDF / TXT / 图片（PNG/BMP/SVG/JPG 等）文件`
         });
         return;
       }
@@ -977,6 +1006,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           state.activeTabId !== 'home' && idSet.has(state.activeTabId)
             ? (tabs[tabs.length - 1]?.documentId ?? 'home')
             : state.activeTabId;
+        const lastActiveDocTabId = resolveNextLastActiveDocTabId(
+          state.lastActiveDocTabId && idSet.has(state.lastActiveDocTabId)
+            ? null
+            : state.lastActiveDocTabId,
+          activeTabId,
+          tabs
+        );
         const splitDocId =
           state.splitDocId && idSet.has(state.splitDocId) ? null : state.splitDocId;
         return {
@@ -984,6 +1020,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           directories: buildDirectoriesFromDocuments(documents),
           tabs,
           activeTabId,
+          lastActiveDocTabId,
           splitDocId,
           readerFocusMode: activeTabId === 'home' ? false : state.readerFocusMode,
           readingSidebarOpen: activeTabId === 'home' ? false : state.readingSidebarOpen
@@ -1019,6 +1056,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set({
       tabs,
       activeTabId: docId,
+      lastActiveDocTabId: docId,
       splitDocId,
       readingSidebarOpen: false,
       focusAnchor: anchor ? { docId, anchor, nonce: Date.now() } : state.focusAnchor
@@ -1068,6 +1106,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (otherTab) {
       set({
         activeTabId: otherTab.documentId,
+        lastActiveDocTabId: otherTab.documentId,
         splitDocId: docId
       });
       get().scheduleSessionPersist();
@@ -1084,6 +1123,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       set({
         tabs,
         activeTabId: otherReading.id,
+        lastActiveDocTabId: otherReading.id,
         splitDocId: docId
       });
       get().scheduleSessionPersist();
@@ -1103,13 +1143,24 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   activateTab: (tabId) => {
     const state = get();
     if (tabId === 'home') {
-      set({ activeTabId: 'home', readerFocusMode: false, readingSidebarOpen: false });
+      set({
+        activeTabId: 'home',
+        lastActiveDocTabId:
+          state.activeTabId !== 'home' ? state.activeTabId : state.lastActiveDocTabId,
+        readerFocusMode: false,
+        readingSidebarOpen: false
+      });
       get().scheduleSessionPersist();
       return;
     }
     if (!state.tabs.some((t) => t.documentId === tabId)) return;
     const splitDocId = state.splitDocId === tabId ? null : state.splitDocId;
-    set({ activeTabId: tabId, splitDocId, readingSidebarOpen: false });
+    set({
+      activeTabId: tabId,
+      lastActiveDocTabId: tabId,
+      splitDocId,
+      readingSidebarOpen: false
+    });
     get().scheduleSessionPersist();
   },
 
@@ -1119,15 +1170,22 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       if (idx === -1) return state;
 
       const tabs = state.tabs.filter((t) => t.documentId !== docId);
+      const nextNeighborId = tabs[idx]?.documentId ?? tabs[idx - 1]?.documentId ?? null;
       let activeTabId = state.activeTabId;
       if (state.activeTabId === docId) {
-        const nextTab = tabs[idx] ?? tabs[idx - 1];
-        activeTabId = nextTab ? nextTab.documentId : 'home';
+        activeTabId = nextNeighborId ?? 'home';
       }
+      const lastActiveDocTabId = resolveNextLastActiveDocTabId(
+        state.lastActiveDocTabId === docId ? null : state.lastActiveDocTabId,
+        activeTabId,
+        tabs,
+        nextNeighborId
+      );
       const splitDocId = state.splitDocId === docId ? null : state.splitDocId;
       return {
         tabs,
         activeTabId,
+        lastActiveDocTabId,
         splitDocId,
         readerFocusMode: activeTabId === 'home' ? false : state.readerFocusMode,
         readingSidebarOpen: activeTabId === 'home' ? false : state.readingSidebarOpen
@@ -1159,6 +1217,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       return {
         tabs,
         activeTabId: newPrimary,
+        lastActiveDocTabId: newPrimary,
         splitDocId: newSecondary
       };
     });

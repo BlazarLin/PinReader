@@ -21,6 +21,7 @@ interface HtmlOverflowMenuSectionProps {
   pageTitle: string;
   scrollPercent: number | null;
   crossOriginLimited: boolean;
+  bridgeConnected: boolean;
   onJumpAnchor: (headingId: string) => void;
   onCloseMenu: () => void;
 }
@@ -30,6 +31,7 @@ function HtmlOverflowMenuSection({
   pageTitle,
   scrollPercent,
   crossOriginLimited,
+  bridgeConnected,
   onJumpAnchor,
   onCloseMenu
 }: HtmlOverflowMenuSectionProps) {
@@ -98,8 +100,8 @@ function HtmlOverflowMenuSection({
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
             <span>沙箱隔离运行</span>
           </span>
-          {scrollPercent !== null && !crossOriginLimited ? (
-            <span className="tabular-nums text-emerald-700">{scrollPercent}%</span>
+          {scrollPercent !== null && (!crossOriginLimited || bridgeConnected) ? (
+            <span className="tabular-nums text-emerald-700">{Math.round(scrollPercent)}%</span>
           ) : (
             <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700/80">
               <Globe className="h-3 w-3" />
@@ -140,9 +142,10 @@ export function HtmlViewer({
   onReadError,
   onToolbarSlotsChange
 }: ViewerCommonProps) {
-  const [baseUrl, setBaseUrl] = useState<string>(() =>
-    buildFallbackProtocolUrl(doc.id, doc.filePath)
-  );
+  const [baseUrlEntry, setBaseUrlEntry] = useState<{ docId: string; url: string }>(() => ({
+    docId: doc.id,
+    url: buildFallbackProtocolUrl(doc.id, doc.filePath)
+  }));
   const [iframeReady, setIframeReady] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [localReloadTick, setLocalReloadTick] = useState<number>(0);
@@ -152,10 +155,23 @@ export function HtmlViewer({
     typeof doc.progress.percent === 'number' ? doc.progress.percent : null
   );
   const [crossOriginLimited, setCrossOriginLimited] = useState<boolean>(false);
+  const [bridgeConnected, setBridgeConnected] = useState<boolean>(false);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
   const isProgrammaticScrollRef = useRef<boolean>(false);
+  const bridgeConnectedRef = useRef<boolean>(false);
+  const userHasScrolledRef = useRef<boolean>(false);
+  const consumedFocusNonceRef = useRef<number>(0);
+
+  const latestDocIdRef = useRef<string>(doc.id);
+  latestDocIdRef.current = doc.id;
+  const latestProgressRef = useRef(doc.progress);
+  if (!userHasScrolledRef.current) {
+    latestProgressRef.current = doc.progress;
+  }
+  const latestFocusRequestRef = useRef(focusRequest);
+  latestFocusRequestRef.current = focusRequest;
 
   const onProgressChangeRef = useRef(onProgressChange);
   onProgressChangeRef.current = onProgressChange;
@@ -165,6 +181,25 @@ export function HtmlViewer({
   onReadErrorRef.current = onReadError;
   const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
   onToolbarSlotsChangeRef.current = onToolbarSlotsChange;
+
+  // Reset per-document transient bridge state when doc.id changes
+  useEffect(() => {
+    setAnchors([]);
+    setPageTitle('');
+    setBridgeConnected(false);
+    bridgeConnectedRef.current = false;
+    userHasScrolledRef.current = false;
+    consumedFocusNonceRef.current = 0;
+    latestProgressRef.current = doc.progress;
+    setScrollPercent(typeof doc.progress.percent === 'number' ? doc.progress.percent : null);
+  }, [doc.id]);
+
+  // Reset per-reload user scroll lock so explicit reloads can restore position cleanly
+  useEffect(() => {
+    userHasScrolledRef.current = false;
+    setBridgeConnected(false);
+    bridgeConnectedRef.current = false;
+  }, [reloadVersion, localReloadTick]);
 
   // Fetch canonical protocolUrl from main process (verifies readability as well)
   useEffect(() => {
@@ -177,7 +212,7 @@ export function HtmlViewer({
       .then((payload) => {
         if (cancelled) return;
         const url = payload.protocolUrl || buildFallbackProtocolUrl(doc.id, doc.filePath);
-        setBaseUrl(url);
+        setBaseUrlEntry({ docId: doc.id, url });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -190,6 +225,14 @@ export function HtmlViewer({
       cancelled = true;
     };
   }, [doc.id, doc.filePath, reloadVersion, localReloadTick]);
+
+  const baseUrl = useMemo(
+    () =>
+      baseUrlEntry.docId === doc.id
+        ? baseUrlEntry.url
+        : buildFallbackProtocolUrl(doc.id, doc.filePath),
+    [baseUrlEntry, doc.id, doc.filePath]
+  );
 
   // Construct iframe src with cache-busting parameter only on explicit reloads
   const iframeSrc = useMemo(() => {
@@ -211,54 +254,257 @@ export function HtmlViewer({
     return () => detachIframeListeners();
   }, [detachIframeListeners]);
 
-  const jumpToAnchorInIframe = useCallback((headingId?: string, percent?: number) => {
-    const iframe = iframeRef.current;
-    if (!iframe) return;
+  // Send restore or initial focus-anchor instruction to cross-origin iframe bridge
+  const postRestoreToIframe = useCallback(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
 
-    try {
+    const currentFocus = latestFocusRequestRef.current;
+    if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
+      consumedFocusNonceRef.current = currentFocus.nonce;
+      const anchor = currentFocus.anchor;
+      if (anchor.headingId) {
+        const cleanId = anchor.headingId.replace(/^#/, '');
+        win.postMessage(
+          {
+            __docWorkbench: true,
+            docId: latestDocIdRef.current,
+            type: 'jump-anchor',
+            anchorId: cleanId,
+            headingId: cleanId,
+            percent: anchor.percent
+          },
+          '*'
+        );
+        return;
+      }
+      if (typeof anchor.percent === 'number' && Number.isFinite(anchor.percent)) {
+        win.postMessage(
+          {
+            __docWorkbench: true,
+            docId: latestDocIdRef.current,
+            type: 'restore',
+            percent: anchor.percent
+          },
+          '*'
+        );
+        return;
+      }
+    }
+
+    if (userHasScrolledRef.current) return;
+
+    const progress = latestProgressRef.current;
+    const savedScrollY =
+      typeof progress.scrollY === 'number' && progress.scrollY > 0
+        ? progress.scrollY
+        : typeof progress.scrollTop === 'number' && progress.scrollTop > 0
+          ? progress.scrollTop
+          : undefined;
+    const savedPercent =
+      typeof progress.percent === 'number' && progress.percent > 0 ? progress.percent : undefined;
+    const savedHeadingId = progress.headingId || undefined;
+
+    if (savedScrollY !== undefined || savedPercent !== undefined || savedHeadingId) {
+      win.postMessage(
+        {
+          __docWorkbench: true,
+          docId: latestDocIdRef.current,
+          type: 'restore',
+          percent: savedPercent,
+          scrollY: savedScrollY,
+          scrollTop: savedScrollY,
+          headingId: savedHeadingId
+        },
+        '*'
+      );
+    }
+  }, []);
+
+  // Listen for cross-origin postMessage bridge events injected by local-doc:// protocol
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | {
+            __docWorkbench?: boolean;
+            docId?: string;
+            type?: string;
+            title?: string;
+            percent?: number;
+            scrollY?: number;
+            scrollTop?: number;
+            headingId?: string;
+            anchors?: Array<{ id?: string; label?: string; text?: string }>;
+          }
+        | null
+        | undefined;
+
+      if (!data || data.__docWorkbench !== true) return;
+      if (data.docId !== latestDocIdRef.current) return;
+
+      const iframeWin = iframeRef.current?.contentWindow;
+      if (iframeWin && event.source && event.source !== iframeWin) return;
+
+      bridgeConnectedRef.current = true;
+      setBridgeConnected(true);
+
+      if (typeof data.title === 'string' && data.title.trim()) {
+        setPageTitle(data.title.trim());
+      }
+
+      if (data.type === 'ready') {
+        setIframeReady(true);
+        postRestoreToIframe();
+        return;
+      }
+
+      if (data.type === 'anchors' && Array.isArray(data.anchors)) {
+        const normalized: HtmlAnchorItem[] = [];
+        const seen = new Set<string>();
+        for (const item of data.anchors) {
+          if (!item || typeof item !== 'object') continue;
+          const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+          if (!rawId || seen.has(rawId)) continue;
+          seen.add(rawId);
+          const rawLabel =
+            (typeof item.label === 'string' && item.label.trim()) ||
+            (typeof item.text === 'string' && item.text.trim()) ||
+            rawId;
+          normalized.push({ id: rawId, label: rawLabel.slice(0, 60) });
+          if (normalized.length >= 60) break;
+        }
+        setAnchors(normalized);
+        return;
+      }
+
+      if (data.type === 'scroll') {
+        const rawPercent =
+          typeof data.percent === 'number' && Number.isFinite(data.percent)
+            ? Math.min(100, Math.max(0, Math.round(data.percent * 10) / 10))
+            : undefined;
+        const rawScrollY =
+          typeof data.scrollY === 'number' && Number.isFinite(data.scrollY)
+            ? Math.max(0, Math.round(data.scrollY))
+            : typeof data.scrollTop === 'number' && Number.isFinite(data.scrollTop)
+              ? Math.max(0, Math.round(data.scrollTop))
+              : undefined;
+        const headingId =
+          typeof data.headingId === 'string' && data.headingId.trim()
+            ? data.headingId.trim()
+            : undefined;
+
+        userHasScrolledRef.current = true;
+        if (rawPercent !== undefined) {
+          setScrollPercent(rawPercent);
+        }
+
+        const nextProgress = {
+          percent: rawPercent,
+          scrollY: rawScrollY,
+          scrollTop: rawScrollY,
+          headingId
+        };
+        latestProgressRef.current = nextProgress;
+
+        onProgressChangeRef.current?.({
+          progressType: 'scroll_percent',
+          progress: nextProgress,
+          userInteracted: true
+        });
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [postRestoreToIframe]);
+
+  const jumpToAnchorInIframe = useCallback(
+    (headingId?: string, percent?: number) => {
+      const iframe = iframeRef.current;
+      if (!iframe) return;
+
+      const cleanId = headingId ? headingId.replace(/^#/, '') : '';
+
+      // Prefer same-origin direct DOM access only if available; otherwise use cross-origin postMessage bridge
+      try {
+        const win = iframe.contentWindow;
+        const iframeDoc = iframe.contentDocument;
+        if (win && iframeDoc) {
+          isProgrammaticScrollRef.current = true;
+          window.setTimeout(() => {
+            isProgrammaticScrollRef.current = false;
+          }, 400);
+
+          if (cleanId) {
+            const el =
+              iframeDoc.getElementById(cleanId) ??
+              iframeDoc.querySelector<HTMLElement>(`[name="${CSS.escape(cleanId)}"]`);
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              return;
+            }
+          }
+
+          if (typeof percent === 'number' && Number.isFinite(percent)) {
+            const docEl = iframeDoc.documentElement;
+            const body = iframeDoc.body;
+            const scrollHeight = Math.max(docEl?.scrollHeight ?? 0, body?.scrollHeight ?? 0);
+            const maxScroll = Math.max(0, scrollHeight - win.innerHeight);
+            win.scrollTo({
+              top: Math.round((Math.min(100, Math.max(0, percent)) / 100) * maxScroll),
+              behavior: 'smooth'
+            });
+            return;
+          }
+        }
+      } catch {
+        // Cross-origin restriction (local-doc:// vs app origin) -> fall through to postMessage bridge
+      }
+
       const win = iframe.contentWindow;
-      const iframeDoc = iframe.contentDocument;
-      if (!win || !iframeDoc) return;
-
-      isProgrammaticScrollRef.current = true;
-      window.setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-      }, 400);
-
-      if (headingId) {
-        const cleanId = headingId.replace(/^#/, '');
-        const el =
-          iframeDoc.getElementById(cleanId) ??
-          iframeDoc.querySelector<HTMLElement>(`[name="${CSS.escape(cleanId)}"]`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (win && (cleanId || (typeof percent === 'number' && Number.isFinite(percent)))) {
+        if (cleanId) {
+          win.postMessage(
+            {
+              __docWorkbench: true,
+              docId: latestDocIdRef.current,
+              type: 'jump-anchor',
+              anchorId: cleanId,
+              headingId: cleanId,
+              percent
+            },
+            '*'
+          );
+          return;
+        }
+        if (typeof percent === 'number' && Number.isFinite(percent)) {
+          win.postMessage(
+            {
+              __docWorkbench: true,
+              docId: latestDocIdRef.current,
+              type: 'restore',
+              percent: Math.min(100, Math.max(0, percent))
+            },
+            '*'
+          );
           return;
         }
       }
 
-      if (typeof percent === 'number' && Number.isFinite(percent)) {
-        const docEl = iframeDoc.documentElement;
-        const body = iframeDoc.body;
-        const scrollHeight = Math.max(docEl?.scrollHeight ?? 0, body?.scrollHeight ?? 0);
-        const maxScroll = Math.max(0, scrollHeight - win.innerHeight);
-        win.scrollTo({
-          top: Math.round((Math.min(100, Math.max(0, percent)) / 100) * maxScroll),
-          behavior: 'smooth'
-        });
-      }
-    } catch {
-      // Cross-origin restriction: fallback to hash navigation if headingId provided
-      if (headingId) {
-        const cleanId = headingId.replace(/^#/, '');
+      // Last-resort hash fallback only when bridge is unavailable
+      if (cleanId && !bridgeConnectedRef.current) {
         const hashBase = baseUrl.split('#')[0];
         iframe.src = `${hashBase}#${encodeURIComponent(cleanId)}`;
       }
-    }
-  }, [baseUrl]);
+    },
+    [baseUrl]
+  );
 
   // Handle runtime focusRequest (e.g. clicking note anchor in side drawer)
   useEffect(() => {
     if (!focusRequest?.anchor || !iframeReady) return;
+    if (focusRequest.nonce === consumedFocusNonceRef.current) return;
+    consumedFocusNonceRef.current = focusRequest.nonce;
     jumpToAnchorInIframe(focusRequest.anchor.headingId, focusRequest.anchor.percent);
   }, [focusRequest, iframeReady, jumpToAnchorInIframe]);
 
@@ -275,6 +521,7 @@ export function HtmlViewer({
       const iframeDoc = iframe.contentDocument;
       if (!win || !iframeDoc) {
         setCrossOriginLimited(true);
+        postRestoreToIframe();
         return;
       }
 
@@ -300,13 +547,16 @@ export function HtmlViewer({
       setAnchors(found);
 
       // Restore initial reading position if saved
-      const savedScrollTop = doc.progress.scrollTop;
-      const savedPercent = doc.progress.percent;
-      if (focusRequest?.anchor) {
-        jumpToAnchorInIframe(focusRequest.anchor.headingId, focusRequest.anchor.percent);
-      } else if (typeof savedScrollTop === 'number' && savedScrollTop > 0) {
+      const progress = latestProgressRef.current;
+      const savedScrollY = progress.scrollY ?? progress.scrollTop;
+      const savedPercent = progress.percent;
+      const currentFocus = latestFocusRequestRef.current;
+      if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
+        consumedFocusNonceRef.current = currentFocus.nonce;
+        jumpToAnchorInIframe(currentFocus.anchor.headingId, currentFocus.anchor.percent);
+      } else if (typeof savedScrollY === 'number' && savedScrollY > 0) {
         isProgrammaticScrollRef.current = true;
-        win.scrollTo(0, savedScrollTop);
+        win.scrollTo(0, savedScrollY);
         window.setTimeout(() => {
           isProgrammaticScrollRef.current = false;
         }, 300);
@@ -340,17 +590,23 @@ export function HtmlViewer({
             const percent =
               maxScroll <= 0
                 ? 100
-                : Math.min(100, Math.max(0, Math.round((top / maxScroll) * 100)));
+                : Math.min(100, Math.max(0, Math.round((top / maxScroll) * 1000) / 10));
             setScrollPercent(percent);
-            onProgressChangeRef.current?.({
-              progressType: 'scroll_percent',
-              progress: {
+            if (!isProgrammaticScrollRef.current) {
+              userHasScrolledRef.current = true;
+              const nextProgress = {
                 percent,
+                scrollY: Math.round(top),
                 scrollTop: Math.round(top),
                 headingId: win.location.hash ? win.location.hash.slice(1) : undefined
-              },
-              userInteracted: !isProgrammaticScrollRef.current
-            });
+              };
+              latestProgressRef.current = nextProgress;
+              onProgressChangeRef.current?.({
+                progressType: 'scroll_percent',
+                progress: nextProgress,
+                userInteracted: true
+              });
+            }
           } catch {
             setCrossOriginLimited(true);
           }
@@ -379,11 +635,11 @@ export function HtmlViewer({
         }
       };
     } catch {
-      // Cross-origin isolation (local-doc:// vs app origin) is expected in Electron; degrade cleanly
+      // Cross-origin isolation (local-doc:// vs app origin) is expected in Electron; use postMessage bridge
       setCrossOriginLimited(true);
-      setAnchors([]);
+      postRestoreToIframe();
     }
-  }, [detachIframeListeners, doc.progress.percent, doc.progress.scrollTop, focusRequest, jumpToAnchorInIframe]);
+  }, [detachIframeListeners, jumpToAnchorInIframe, postRestoreToIframe]);
 
   const handleOpenInBrowser = () => {
     void api.system.openExternal(doc.filePath);
@@ -398,12 +654,13 @@ export function HtmlViewer({
           pageTitle={pageTitle}
           scrollPercent={scrollPercent}
           crossOriginLimited={crossOriginLimited}
+          bridgeConnected={bridgeConnected}
           onJumpAnchor={(headingId) => jumpToAnchorInIframe(headingId)}
           onCloseMenu={closeMenu}
         />
       )
     });
-  }, [anchors, pageTitle, scrollPercent, crossOriginLimited, jumpToAnchorInIframe]);
+  }, [anchors, pageTitle, scrollPercent, crossOriginLimited, bridgeConnected, jumpToAnchorInIframe]);
 
   useEffect(() => {
     return () => {
