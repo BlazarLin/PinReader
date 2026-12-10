@@ -1,6 +1,5 @@
 import {
   Activity,
-  BookOpen,
   FilePlus2,
   FolderPlus,
   PanelLeftClose,
@@ -17,8 +16,74 @@ const FILE_TYPE_FILTERS: Array<{ value: DocumentFileType | 'all'; label: string 
   { value: 'md', label: 'MD' },
   { value: 'html', label: 'HTML' },
   { value: 'pdf', label: 'PDF' },
-  { value: 'txt', label: 'TXT' }
+  { value: 'txt', label: 'TXT' },
+  { value: 'image', label: '图片' }
 ];
+
+function BrandLogoMark() {
+  return (
+    <svg
+      viewBox="0 0 32 32"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className="h-7 w-7 shrink-0 drop-shadow-[0_2px_4px_rgba(37,99,235,0.28)]"
+    >
+      <defs>
+        <linearGradient id="dwb-brand-bg" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#2563EB" />
+          <stop offset="100%" stopColor="#06B6D4" />
+        </linearGradient>
+        <linearGradient id="dwb-brand-ribbon" x1="20" y1="4" x2="27" y2="15" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F97316" />
+          <stop offset="100%" stopColor="#FACC15" />
+        </linearGradient>
+      </defs>
+
+      {/* Vivid electric-blue to cyan rounded square base */}
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#dwb-brand-bg)" />
+      <rect
+        x="1.5"
+        y="1.5"
+        width="29"
+        height="29"
+        rx="7.5"
+        stroke="white"
+        strokeOpacity="0.28"
+      />
+
+      {/* Back stacked white document layer (3D depth) */}
+      <rect
+        x="6.5"
+        y="9.5"
+        width="14.5"
+        height="17"
+        rx="2.5"
+        fill="#E0F2FE"
+        fillOpacity="0.62"
+      />
+
+      {/* Front crisp white document card */}
+      <rect x="9.5" y="6.5" width="16" height="19" rx="2.75" fill="#FFFFFF" />
+
+      {/* Clean document text accent lines */}
+      <rect x="12.5" y="13" width="8.5" height="2" rx="1" fill="#2563EB" fillOpacity="0.85" />
+      <rect x="12.5" y="17" width="10" height="1.8" rx="0.9" fill="#0891B2" fillOpacity="0.55" />
+      <rect x="12.5" y="20.6" width="6.5" height="1.8" rx="0.9" fill="#0891B2" fillOpacity="0.38" />
+
+      {/* High-contrast coral-orange to golden-yellow bookmark ribbon at top-right */}
+      <path
+        d="M19.5 5.2C19.5 4.53726 20.0373 4 20.7 4H25.3C25.9627 4 26.5 4.53726 26.5 5.2V14.2C26.5 14.702 25.9277 14.9896 25.525 14.6897L23 12.808L20.475 14.6897C20.0723 14.9896 19.5 14.702 19.5 14.2V5.2Z"
+        fill="url(#dwb-brand-ribbon)"
+      />
+      <path
+        d="M20.7 4.5H25.3C25.6866 4.5 26 4.8134 26 5.2V6.3H20V5.2C20 4.8134 20.3134 4.5 20.7 4.5Z"
+        fill="#FFFBEB"
+        fillOpacity="0.35"
+      />
+    </svg>
+  );
+}
 
 export function TopBar() {
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
@@ -69,9 +134,7 @@ export function TopBar() {
           className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-slate-50"
           title="返回工作台主页 (Ctrl+1)"
         >
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs">
-            <BookOpen className="h-4 w-4" />
-          </span>
+          <BrandLogoMark />
           <div className="hidden leading-tight sm:block">
             <div className="text-sm font-semibold tracking-tight text-slate-900">DocWorkbench</div>
           </div>

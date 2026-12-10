@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Electric blue to bright cyan vibrant backdrop -->
+    <linearGradient id="bg-grad" x1="36" y1="28" x2="476" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="52%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+
+    <!-- Subtle top glossy sheen on backdrop -->
+    <linearGradient id="bg-sheen" x1="256" y1="20" x2="256" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Crisp white front document sheet -->
+    <linearGradient id="doc-grad" x1="150" y1="100" x2="392" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#EFF6FF" />
+    </linearGradient>
+
+    <!-- High-saturation coral-orange to golden-yellow folded bookmark corner -->
+    <linearGradient id="fold-grad" x1="296" y1="96" x2="404" y2="206" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FACC15" />
+      <stop offset="48%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#F97316" />
+    </linearGradient>
+
+    <!-- Subtle warm glow behind the folded bookmark -->
+    <radialGradient id="fold-glow" cx="356" cy="148" r="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FACC15" stop-opacity="0.58" />
+      <stop offset="55%" stop-color="#F97316" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#F97316" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Accent header bar gradient -->
+    <linearGradient id="line-accent" x1="186" y1="226" x2="318" y2="226" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+
+    <!-- Soft card drop shadow -->
+    <filter id="card-shadow" x="-16%" y="-14%" width="136%" height="136%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#0F172A" flood-opacity="0.26" />
+    </filter>
+
+    <!-- Fold drop shadow -->
+    <filter id="fold-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="-4" dy="8" stdDeviation="7" flood-color="#9A3412" flood-opacity="0.34" />
+    </filter>
+  </defs>
+
+  <!-- Vibrant rounded-square base -->
+  <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#bg-grad)" />
+  <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#bg-sheen)" />
+  <rect
+    x="26"
+    y="26"
+    width="460"
+    height="460"
+    rx="110"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-opacity="0.24"
+    stroke-width="6"
+  />
+
+  <!-- Warm glowing aura near top-right bookmark -->
+  <circle cx="358" cy="148" r="96" fill="url(#fold-glow)" />
+
+  <!-- Back stacked document card (3D dual-layer effect) -->
+  <g transform="translate(-26, 26) rotate(-5 256 256)">
+    <rect
+      x="136"
+      y="108"
+      width="244"
+      height="292"
+      rx="32"
+      fill="#FFFFFF"
+      fill-opacity="0.34"
+      stroke="#FFFFFF"
+      stroke-opacity="0.52"
+      stroke-width="5"
+    />
+  </g>
+
+  <!-- Front primary document card with folded top-right corner -->
+  <g filter="url(#card-shadow)">
+    <path
+      d="M180 96 H298 L398 196 V374 C398 393.882 381.882 410 362 410 H180 C160.118 410 144 393.882 144 374 V132 C144 112.118 160.118 96 180 96 Z"
+      fill="url(#doc-grad)"
+    />
+  </g>
+
+  <!-- Bold high-contrast document content bars -->
+  <rect x="184" y="220" width="132" height="24" rx="12" fill="url(#line-accent)" />
+  <rect x="184" y="270" width="174" height="20" rx="10" fill="#94A3B8" fill-opacity="0.72" />
+  <rect x="184" y="314" width="146" height="20" rx="10" fill="#94A3B8" fill-opacity="0.56" />
+  <rect x="184" y="356" width="92" height="16" rx="8" fill="#06B6D4" fill-opacity="0.78" />
+
+  <!-- High-saturation coral-orange to gold glowing folded bookmark corner -->
+  <g filter="url(#fold-shadow)">
+    <path
+      d="M298 96 L398 196 H328 C311.431 196 298 182.569 298 166 V96 Z"
+      fill="url(#fold-grad)"
+    />
+    <!-- Bright specular edge along fold crease -->
+    <path
+      d="M306 106 L388 188"
+      stroke="#FEF08A"
+      stroke-opacity="0.75"
+      stroke-width="5"
+      stroke-linecap="round"
+    />
+  </g>
+</svg>

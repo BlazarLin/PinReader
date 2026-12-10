@@ -1,4 +1,5 @@
 import { app, BrowserWindow, shell } from 'electron';
+import { existsSync } from 'fs';
 import { join } from 'path';
 import { IPC_CHANNELS, type WorkbenchShortcutAction } from '@shared/ipc';
 import { WorkbenchDatabase } from './db';
@@ -11,7 +12,26 @@ let mainWindow: BrowserWindow | null = null;
 let database: WorkbenchDatabase | null = null;
 let disposeIpc: (() => void) | null = null;
 
+function resolveWindowIconPath(): string | undefined {
+  const preferredNames =
+    process.platform === 'win32' ? ['icon.ico', 'icon.png'] : ['icon.png', 'icon.ico'];
+  const baseDirs = app.isPackaged
+    ? [process.resourcesPath, join(process.resourcesPath, 'build'), join(app.getAppPath(), 'build')]
+    : [join(app.getAppPath(), 'build'), join(__dirname, '../../build')];
+
+  for (const dir of baseDirs) {
+    for (const fileName of preferredNames) {
+      const candidate = join(dir, fileName);
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
 function createMainWindow(): BrowserWindow {
+  const iconPath = resolveWindowIconPath();
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -20,6 +40,7 @@ function createMainWindow(): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     title: 'DocWorkbench — 文档管理工作台',
+    ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -82,6 +103,10 @@ function createMainWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.docworkbench.app');
+  }
+
   const userDataDir = app.getPath('userData');
   database = new WorkbenchDatabase(join(userDataDir, 'workbench.db'));
 
