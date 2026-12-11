@@ -890,4 +890,142 @@ describe('Main Process Backend Services & Protocol', () => {
     expect(injectedNoBody).toContain(HTML_BRIDGE_SCRIPT_MARKER);
     expect(injectedNoBody.endsWith('</html>')).toBe(true);
   });
+
+  it('resolves Markdown __up__, __abs__, and managed originalPath fallback images while blocking non-images and HTML docs', async () => {
+    // 1) Set up nested hierarchy for __up__ tests
+    const sharedImgDir = join(workspaceDir, 'shared-images');
+    const nestedDocDir = join(workspaceDir, 'level1', 'level2');
+    const externalDir = join(rootTmpDir, 'external-assets');
+    mkdirSync(sharedImgDir, { recursive: true });
+    mkdirSync(nestedDocDir, { recursive: true });
+    mkdirSync(externalDir, { recursive: true });
+
+    const parentSvg = join(sharedImgDir, 'diagram.svg');
+    const parentSecret = join(workspaceDir, 'parent-secret.txt');
+    const mdFile = join(nestedDocDir, 'guide.md');
+    const htmlFile = join(nestedDocDir, 'page.html');
+    const absPng = join(externalDir, '绝对路径 图 1.png');
+    const absSecret = join(externalDir, 'secret.txt');
+
+    writeFileSync(parentSvg, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>', 'utf8');
+    writeFileSync(parentSecret, 'TOP SECRET PARENT', 'utf8');
+    writeFileSync(mdFile, '# Nested Guide\n', 'utf8');
+    writeFileSync(htmlFile, '<html><body>Nested HTML</body></html>', 'utf8');
+    writeFileSync(absPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    writeFileSync(absSecret, 'TOP SECRET ABS', 'utf8');
+
+    const mdDoc = db.documents.create({ title: 'Guide', filePath: mdFile, fileType: 'md' });
+    const htmlDoc = db.documents.create({ title: 'Page', filePath: htmlFile, fileType: 'html' });
+
+    // __up__: MD image allowed
+    const mdUpOk = resolveLocalDocRequest(
+      `local-doc://${mdDoc.id}/__up__/2/shared-images/diagram.svg`,
+      db
+    );
+    expect(mdUpOk.ok).toBe(true);
+    if (mdUpOk.ok) {
+      expect(mdUpOk.status).toBe(200);
+      expect(mdUpOk.mimeType).toBe('image/svg+xml');
+      expect(mdUpOk.filePath).toBe(parentSvg);
+    }
+
+    // __up__: non-image -> 403, invalid depth / nested .. -> 403, HTML doc -> 403
+    const forbiddenUpUrls = [
+      `local-doc://${mdDoc.id}/__up__/2/parent-secret.txt`,
+      `local-doc://${mdDoc.id}/__up__/0/shared-images/diagram.svg`,
+      `local-doc://${mdDoc.id}/__up__/7/shared-images/diagram.svg`,
+      `local-doc://${mdDoc.id}/__up__/1/../../shared-images/diagram.svg`,
+      `local-doc://${htmlDoc.id}/__up__/2/shared-images/diagram.svg`
+    ];
+    for (const url of forbiddenUpUrls) {
+      const res = resolveLocalDocRequest(url, db);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.status).toBe(403);
+    }
+
+    // __abs__: MD image allowed
+    const encodedAbsPng = encodeURIComponent(absPng.replace(/\\/g, '/'));
+    const encodedAbsSecret = encodeURIComponent(absSecret.replace(/\\/g, '/'));
+    const mdAbsOk = resolveLocalDocRequest(`local-doc://${mdDoc.id}/__abs__/${encodedAbsPng}`, db);
+    expect(mdAbsOk.ok).toBe(true);
+    if (mdAbsOk.ok) {
+      expect(mdAbsOk.status).toBe(200);
+      expect(mdAbsOk.mimeType).toBe('image/png');
+      expect(mdAbsOk.filePath).toBe(absPng);
+    }
+
+    // __abs__: non-image -> 403, HTML doc -> 403
+    for (const url of [
+      `local-doc://${mdDoc.id}/__abs__/${encodedAbsSecret}`,
+      `local-doc://${htmlDoc.id}/__abs__/${encodedAbsPng}`
+    ]) {
+      const res = resolveLocalDocRequest(url, db);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.status).toBe(403);
+    }
+
+    // __abs__: missing image -> 404
+    const missingAbs = encodeURIComponent(join(externalDir, 'nope.png').replace(/\\/g, '/'));
+    const mdAbsMissing = resolveLocalDocRequest(`local-doc://${mdDoc.id}/__abs__/${missingAbs}`, db);
+    expect(mdAbsMissing.ok).toBe(false);
+    if (!mdAbsMissing.ok) expect(mdAbsMissing.status).toBe(404);
+
+    // 2) Managed MD fallback to dirname(originalPath) for same-dir, subdir, and __up__ images
+    const bookRoot = join(workspaceDir, 'orig-book');
+    const bookShared = join(bookRoot, 'shared');
+    const bookChapters = join(bookRoot, 'chapters');
+    const bookAssets = join(bookChapters, 'assets');
+    mkdirSync(bookShared, { recursive: true });
+    mkdirSync(bookAssets, { recursive: true });
+
+    const ch1Md = join(bookChapters, 'ch1.md');
+    const coverPng = join(bookChapters, 'cover.png');
+    const figPng = join(bookAssets, 'fig_1.png');
+    const bannerSvg = join(bookShared, 'banner.svg');
+    const privateTxt = join(bookChapters, 'private.txt');
+
+    writeFileSync(ch1Md, '# Chapter 1\n![cover](cover.png)\n', 'utf8');
+    writeFileSync(coverPng, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(figPng, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(bannerSvg, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+    writeFileSync(privateTxt, 'PRIVATE NOTE', 'utf8');
+
+    const ingested = await ingestService.ingestPaths({ paths: [ch1Md] });
+    expect(ingested.added).toHaveLength(1);
+    const managed = await ingestService.adoptToManagedStorage(ingested.added[0].id);
+    expect(managed).not.toBeNull();
+    expect(managed!.storageMode).toBe('managed');
+    expect(managed!.originalPath).toBe(ch1Md);
+
+    // Same-dir image fallback
+    const sameDirRes = resolveLocalDocRequest(`local-doc://${managed!.id}/cover.png`, db);
+    expect(sameDirRes.ok).toBe(true);
+    if (sameDirRes.ok) {
+      expect(sameDirRes.filePath).toBe(coverPng);
+      expect(sameDirRes.mimeType).toBe('image/png');
+    }
+
+    // Subdir image fallback
+    const subDirRes = resolveLocalDocRequest(`local-doc://${managed!.id}/assets/fig_1.png`, db);
+    expect(subDirRes.ok).toBe(true);
+    if (subDirRes.ok) {
+      expect(subDirRes.filePath).toBe(figPng);
+    }
+
+    // Parent __up__ image fallback
+    const upFallbackRes = resolveLocalDocRequest(
+      `local-doc://${managed!.id}/__up__/1/shared/banner.svg`,
+      db
+    );
+    expect(upFallbackRes.ok).toBe(true);
+    if (upFallbackRes.ok) {
+      expect(upFallbackRes.filePath).toBe(bannerSvg);
+      expect(upFallbackRes.mimeType).toBe('image/svg+xml');
+    }
+
+    // Non-image in originalPath directory is NOT served via fallback
+    const privateRes = resolveLocalDocRequest(`local-doc://${managed!.id}/private.txt`, db);
+    expect(privateRes.ok).toBe(false);
+    if (!privateRes.ok) expect(privateRes.status).toBe(404);
+  });
 });

@@ -12,7 +12,7 @@ import {
   X
 } from 'lucide-react';
 import { api } from '@renderer/lib/api';
-import type { NoteAnchor } from '@shared/types';
+import { IMAGE_EXTENSIONS, type NoteAnchor } from '@shared/types';
 import type { ViewerCommonProps } from './types';
 import './markdown.css';
 
@@ -132,12 +132,93 @@ function slugifyHeading(text: string): string {
   return cleaned || 'section';
 }
 
+const IMAGE_EXTENSION_SET = new Set<string>(IMAGE_EXTENSIONS);
+
+const FORBIDDEN_HTML_TAGS = new Set<string>([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'form',
+  'style',
+  'base',
+  'meta',
+  'link',
+  'applet',
+  'frame',
+  'frameset'
+]);
+
+const URL_CHECK_ATTRS = new Set<string>([
+  'href',
+  'src',
+  'xlink:href',
+  'action',
+  'formaction',
+  'poster',
+  'data'
+]);
+
+function hasImageExtension(pathStr: string): boolean {
+  const clean = pathStr.trim().split(/[?#]/)[0] ?? '';
+  const dotIdx = clean.lastIndexOf('.');
+  if (dotIdx < 0) return false;
+  return IMAGE_EXTENSION_SET.has(clean.slice(dotIdx).toLowerCase());
+}
+
+function isDangerousUrl(rawUrl: string): boolean {
+  const compact = rawUrl.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  return (
+    compact.startsWith('javascript:') ||
+    compact.startsWith('vbscript:') ||
+    compact.startsWith('data:text/html')
+  );
+}
+
+function normalizeAbsoluteLocalPath(rawAbsPath: string): string | null {
+  const withSlashes = rawAbsPath.replace(/\\/g, '/');
+  const winDriveMatch = /^\/?([a-zA-Z]:)\/(.*)$/.exec(withSlashes);
+  if (winDriveMatch) {
+    const drive = winDriveMatch[1];
+    const rest = winDriveMatch[2];
+    const parts: string[] = [];
+    for (const seg of rest.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (parts.length > 0) parts.pop();
+      } else {
+        parts.push(safeDecodeSegment(seg));
+      }
+    }
+    if (parts.length === 0) return null;
+    return `${drive}/${parts.join('/')}`;
+  }
+
+  if (withSlashes.startsWith('/')) {
+    const parts: string[] = [];
+    for (const seg of withSlashes.slice(1).split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (parts.length > 0) parts.pop();
+      } else {
+        parts.push(safeDecodeSegment(seg));
+      }
+    }
+    if (parts.length === 0) return null;
+    return `/${parts.join('/')}`;
+  }
+
+  return null;
+}
+
 /**
- * Rewrites relative local image paths in Markdown to `local-doc://<docId>/<encodedRelPath>`.
+ * Rewrites local image paths in Markdown (relative, parent `../`, Windows absolute, and `file:///`)
+ * to `local-doc://<docId>/...`.
  */
-function resolveLocalDocResourceUrl(docId: string, rawSrc: string): string {
+export function resolveLocalDocResourceUrl(docId: string, rawSrc: string): string {
   const trimmed = rawSrc.trim();
   if (!trimmed) return trimmed;
+  if (isDangerousUrl(trimmed)) return '';
   if (
     /^(https?:|data:|blob:|local-doc:|mailto:|tel:|#)/i.test(trimmed) ||
     trimmed.startsWith('//')
@@ -150,15 +231,24 @@ function resolveLocalDocResourceUrl(docId: string, rawSrc: string): string {
   const pathPart = suffixIdx >= 0 ? trimmed.slice(0, suffixIdx) : trimmed;
   const suffix = suffixIdx >= 0 ? trimmed.slice(suffixIdx) : '';
 
+  // Handle file:/// and Windows drive absolute paths -> local-doc://<docId>/__abs__/<encodedAbsPath>
+  if (/^file:\/\/(?:localhost)?\//i.test(pathPart) || /^[a-zA-Z]:[\\/]/.test(pathPart)) {
+    const stripped = pathPart.replace(/^file:\/\/(?:localhost)?/i, '');
+    const absNormalized = normalizeAbsoluteLocalPath(stripped);
+    if (!absNormalized) return trimmed;
+    return `local-doc://${encodeURIComponent(docId)}/__abs__/${encodeURIComponent(absNormalized)}${suffix}`;
+  }
+
   const normalized = pathPart.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  let upCount = 0;
   const segments: string[] = [];
   for (const seg of normalized.split('/')) {
     if (!seg || seg === '.') continue;
     if (seg === '..') {
-      if (segments.length > 0 && segments[segments.length - 1] !== '..') {
+      if (segments.length > 0) {
         segments.pop();
       } else {
-        segments.push('..');
+        upCount += 1;
       }
     } else {
       segments.push(encodeURIComponent(safeDecodeSegment(seg)));
@@ -166,7 +256,349 @@ function resolveLocalDocResourceUrl(docId: string, rawSrc: string): string {
   }
 
   if (segments.length === 0) return trimmed;
+  if (upCount > 0) {
+    return `local-doc://${encodeURIComponent(docId)}/__up__/${upCount}/${segments.join('/')}${suffix}`;
+  }
   return `local-doc://${encodeURIComponent(docId)}/${segments.join('/')}${suffix}`;
+}
+
+function findMatchingCloseParen(line: string, startIdx: number): number {
+  let depth = 1;
+  let inQuote: '"' | "'" | null = null;
+  let inAngle = false;
+
+  for (let i = startIdx; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuote) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+
+    if (inAngle) {
+      if (ch === '>') {
+        inAngle = false;
+      }
+      continue;
+    }
+
+    if (ch === '<' && line.slice(startIdx, i).trim() === '') {
+      inAngle = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+
+  return -1;
+}
+
+function formatMarkdownImageDestination(rawInside: string): string {
+  const trimmed = rawInside.trim();
+  if (!trimmed) return rawInside;
+
+  // Already angle-bracketed destination: <dest> optionalTitle
+  if (trimmed.startsWith('<')) {
+    const closeAngle = trimmed.indexOf('>');
+    if (closeAngle > 1) {
+      const dest = trimmed.slice(1, closeAngle).trim();
+      const rest = trimmed.slice(closeAngle + 1).trim();
+      if (/^(https?:|data:|blob:|local-doc:)/i.test(dest)) {
+        return rawInside;
+      }
+      const normalizedDest = dest.replace(/\\/g, '/');
+      return rest ? `<${normalizedDest}> ${rest}` : `<${normalizedDest}>`;
+    }
+    return rawInside;
+  }
+
+  // Separate optional trailing title ("...", '...', or (...) preceded by whitespace)
+  let dest = trimmed;
+  let titlePart = '';
+  const titleMatch =
+    /^(.+?)\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^)\\]|\\.)*\))$/.exec(trimmed);
+  if (titleMatch) {
+    dest = titleMatch[1].trim();
+    titlePart = titleMatch[2];
+  }
+
+  if (/^(https?:|data:|blob:|local-doc:)/i.test(dest)) {
+    return rawInside;
+  }
+
+  const normalizedDest = dest.replace(/\\/g, '/');
+  const needsAngles = /[\s()]/.test(normalizedDest) && !/[<>]/.test(normalizedDest);
+  const formattedDest = needsAngles ? `<${normalizedDest}>` : normalizedDest;
+  return titlePart ? `${formattedDest} ${titlePart}` : formattedDest;
+}
+
+function convertObsidianImageWikilink(inner: string): string | null {
+  const parts = inner
+    .replace(/\\\|/g, '|')
+    .split('|')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (parts.length === 0) return null;
+
+  const rawTarget = parts[0];
+  if (!hasImageExtension(rawTarget)) {
+    return null;
+  }
+
+  const normalizedTarget = rawTarget.replace(/\\/g, '/');
+  let width: string | null = null;
+  let height: string | null = null;
+  const altParts: string[] = [];
+
+  for (const opt of parts.slice(1)) {
+    const sizeMatch = /^(\d+)(?:x(\d+))?$/i.exec(opt);
+    if (sizeMatch && !width) {
+      width = sizeMatch[1];
+      height = sizeMatch[2] ?? null;
+    } else {
+      altParts.push(opt);
+    }
+  }
+
+  const fileBase = (normalizedTarget.split('/').pop() ?? normalizedTarget).replace(/\.[^.]+$/, '');
+  const alt = altParts.join(' | ') || fileBase;
+
+  if (width) {
+    const heightAttr = height ? ` height="${escapeHtml(height)}"` : '';
+    return `<img src="${escapeHtml(normalizedTarget)}" alt="${escapeHtml(alt)}" width="${escapeHtml(width)}"${heightAttr} />`;
+  }
+
+  const safeAlt = alt.replace(/([[\]])/g, '\\$1');
+  return `![${safeAlt}](<${normalizedTarget}>)`;
+}
+
+function preprocessMarkdownLine(line: string): string {
+  let out = '';
+  let i = 0;
+
+  while (i < line.length) {
+    const ch = line[i];
+
+    // Skip inline code spans (`...`)
+    if (ch === '`') {
+      let tickLen = 1;
+      while (i + tickLen < line.length && line[i + tickLen] === '`') {
+        tickLen += 1;
+      }
+      const ticks = line.slice(i, i + tickLen);
+      let searchIdx = i + tickLen;
+      let closeIdx = -1;
+      while (searchIdx < line.length) {
+        const idx = line.indexOf(ticks, searchIdx);
+        if (idx === -1) break;
+        const beforeOk = idx === 0 || line[idx - 1] !== '`';
+        const afterOk = idx + tickLen >= line.length || line[idx + tickLen] !== '`';
+        if (beforeOk && afterOk) {
+          closeIdx = idx;
+          break;
+        }
+        searchIdx = idx + 1;
+      }
+      if (closeIdx !== -1) {
+        out += line.slice(i, closeIdx + tickLen);
+        i = closeIdx + tickLen;
+      } else {
+        out += ticks;
+        i += tickLen;
+      }
+      continue;
+    }
+
+    // Obsidian wikilink image: ![[path/to/img.png]] or ![[img.png|400]]
+    if (ch === '!' && line[i + 1] === '[' && line[i + 2] === '[') {
+      const closeIdx = line.indexOf(']]', i + 3);
+      if (closeIdx !== -1) {
+        const inner = line.slice(i + 3, closeIdx);
+        const converted = convertObsidianImageWikilink(inner);
+        if (converted !== null) {
+          out += converted;
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // Standard Markdown image: ![alt](dest "optional title")
+    if (ch === '!' && line[i + 1] === '[') {
+      let j = i + 2;
+      let bracketDepth = 1;
+      while (j < line.length && bracketDepth > 0) {
+        if (line[j] === '\\' && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (line[j] === '[') bracketDepth += 1;
+        else if (line[j] === ']') bracketDepth -= 1;
+        j += 1;
+      }
+      const altEnd = j - 1;
+      if (bracketDepth === 0 && line[altEnd + 1] === '(') {
+        const destStart = altEnd + 2;
+        const closeParen = findMatchingCloseParen(line, destStart);
+        if (closeParen !== -1) {
+          const altText = line.slice(i + 2, altEnd);
+          const rawInside = line.slice(destStart, closeParen);
+          const formattedInside = formatMarkdownImageDestination(rawInside);
+          out += `![${altText}](${formattedInside})`;
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Preprocesses Markdown image syntax (Obsidian wikilinks, Windows backslashes, unquoted spaces)
+ * while strictly skipping fenced code blocks (``` / ~~~) and inline code spans (`...`).
+ */
+export function preprocessMarkdownImages(markdown: string): string {
+  const lines = markdown.split(/\r?\n/);
+  const result: string[] = [];
+  let activeFence: { char: '`' | '~'; length: number } | null = null;
+
+  for (const line of lines) {
+    if (!activeFence) {
+      const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch) {
+        const marker = openMatch[1];
+        const info = openMatch[2];
+        const fenceChar = marker[0] as '`' | '~';
+        // CommonMark: backtick fence info strings cannot contain backticks
+        if (fenceChar === '~' || !info.includes('`')) {
+          activeFence = { char: fenceChar, length: marker.length };
+          result.push(line);
+          continue;
+        }
+      }
+      result.push(preprocessMarkdownLine(line));
+    } else {
+      const closeMatch = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+      result.push(line);
+    }
+  }
+
+  return result.join('\n');
+}
+
+function sanitizeHtmlFallback(rawHtml: string, docId: string): string {
+  let cleaned = rawHtml
+    .replace(/<(script|iframe|object|form|style|applet|frameset)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<\/?(script|iframe|object|embed|form|style|base|meta|link|applet|frame|frameset)\b[^>]*>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s+(href|src|xlink:href|action|formaction|poster|data)\s*=\s*(?:"\s*(?:javascript:|vbscript:|data:text\/html)[^"]*"|'\s*(?:javascript:|vbscript:|data:text\/html)[^']*')/gi,
+      ''
+    );
+
+  cleaned = cleaned.replace(/<img\b([^>]*?)(\/?)>/gi, (_full, rawAttrs: string, selfClose: string) => {
+    let attrs = rawAttrs.replace(
+      /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i,
+      (_m, dQuoted: string | undefined, sQuoted: string | undefined, unquoted: string | undefined) => {
+        const val = dQuoted ?? sQuoted ?? unquoted ?? '';
+        if (isDangerousUrl(val)) return '';
+        const rewritten = resolveLocalDocResourceUrl(docId, val);
+        return `src="${escapeHtml(rewritten)}"`;
+      }
+    );
+    if (!/\bloading\s*=/i.test(attrs)) {
+      attrs += ' loading="lazy"';
+    }
+    return `<img${attrs}${selfClose}>`;
+  });
+
+  return cleaned;
+}
+
+/**
+ * Sanitizes rendered HTML (stripping dangerous tags, inline event handlers, and javascript: links)
+ * and rewrites all HTML <img> src attributes to local-doc:// URLs with loading="lazy".
+ */
+export function sanitizeRenderedMarkdownHtml(rawHtml: string, docId: string): string {
+  if (typeof DOMParser === 'undefined') {
+    return sanitizeHtmlFallback(rawHtml, docId);
+  }
+
+  const parser = new DOMParser();
+  const parsedDoc = parser.parseFromString(rawHtml, 'text/html');
+  const elements = Array.from(parsedDoc.body.querySelectorAll('*'));
+
+  for (const el of elements) {
+    if (!el.isConnected) continue;
+    const tag = el.tagName.toLowerCase();
+    if (FORBIDDEN_HTML_TAGS.has(tag)) {
+      el.remove();
+      continue;
+    }
+
+    for (const attr of Array.from(el.attributes)) {
+      const attrName = attr.name.toLowerCase();
+      if (attrName.startsWith('on') || attrName === 'srcdoc') {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (URL_CHECK_ATTRS.has(attrName) && isDangerousUrl(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+
+    if (tag === 'img') {
+      const src = el.getAttribute('src');
+      if (src !== null) {
+        const rewritten = resolveLocalDocResourceUrl(docId, src);
+        if (rewritten) {
+          el.setAttribute('src', rewritten);
+        } else {
+          el.removeAttribute('src');
+        }
+      }
+      if (!el.hasAttribute('loading')) {
+        el.setAttribute('loading', 'lazy');
+      }
+    } else if (tag === 'a') {
+      const href = el.getAttribute('href') ?? '';
+      if (/^https?:\/\//i.test(href)) {
+        el.setAttribute('target', '_blank');
+        el.setAttribute('rel', 'noopener noreferrer');
+      }
+    }
+  }
+
+  return parsedDoc.body.innerHTML;
 }
 
 function renderMarkdownDocument(
@@ -177,11 +609,21 @@ function renderMarkdownDocument(
   const slugCounts = new Map<string, number>();
 
   const md = new MarkdownIt({
-    html: false,
+    html: true,
     linkify: true,
     typographer: true,
     breaks: false
   });
+
+  // Allow local file:/// image references in Markdown image syntax (still blocking non-image file:// and javascript:)
+  const defaultValidateLink = md.validateLink.bind(md);
+  md.validateLink = (url: string): boolean => {
+    const trimmed = url.trim();
+    if (/^file:\/\/(?:localhost)?\//i.test(trimmed) && hasImageExtension(trimmed)) {
+      return true;
+    }
+    return defaultValidateLink(url);
+  };
 
   // Extract headings and assign deterministic slug IDs
   const defaultHeadingOpen = md.renderer.rules.heading_open;
@@ -284,7 +726,9 @@ function renderMarkdownDocument(
     );
   };
 
-  const html = md.render(markdown);
+  const preprocessed = preprocessMarkdownImages(markdown);
+  const rawHtml = md.render(preprocessed);
+  const html = sanitizeRenderedMarkdownHtml(rawHtml, docId);
   return { html, headings };
 }
 

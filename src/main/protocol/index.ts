@@ -1,10 +1,18 @@
 import { protocol } from 'electron';
 import { realpathSync, statSync } from 'fs';
 import { readFile } from 'fs/promises';
-import { basename, extname, isAbsolute, relative, resolve, sep } from 'path';
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'path';
+import { IMAGE_EXTENSIONS } from '@shared/types';
 import type { WorkbenchDatabase } from '../db';
 
 export const LOCAL_DOC_SCHEME = 'local-doc';
+
+const IMAGE_EXT_SET = new Set<string>(IMAGE_EXTENSIONS);
+const MAX_PARENT_TRAVERSAL_DEPTH = 6;
+
+function isImageFilePath(filePath: string): boolean {
+  return IMAGE_EXT_SET.has(extname(filePath).toLowerCase());
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -78,6 +86,71 @@ function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
   return !isAbsolute(rel);
 }
 
+function resolveInsideRoot(
+  docId: string,
+  rootDirPath: string,
+  relPath: string,
+  requireImage: boolean
+): LocalDocResolution {
+  const rootDir = resolve(rootDirPath);
+  const resolvedTarget = resolve(rootDir, relPath);
+
+  if (!isPathInsideRoot(rootDir, resolvedTarget)) {
+    return { ok: false, status: 403, error: 'Path traversal outside document directory is forbidden.' };
+  }
+
+  if (requireImage && !isImageFilePath(resolvedTarget)) {
+    return { ok: false, status: 403, error: 'Only image files are allowed for this resource path.' };
+  }
+
+  let stat;
+  try {
+    stat = statSync(resolvedTarget);
+  } catch {
+    return { ok: false, status: 404, error: 'Requested file does not exist.' };
+  }
+
+  if (!stat.isFile()) {
+    return { ok: false, status: 404, error: 'Requested resource is not a file.' };
+  }
+
+  // Re-verify after resolving symlinks so symlinks cannot escape the document directory.
+  try {
+    const realRoot = realpathSync(rootDir);
+    const realTarget = realpathSync(resolvedTarget);
+    if (!isPathInsideRoot(realRoot, realTarget)) {
+      return { ok: false, status: 403, error: 'Symlink target outside document directory is forbidden.' };
+    }
+    if (requireImage && !isImageFilePath(realTarget)) {
+      return { ok: false, status: 403, error: 'Symlink target must be an image file.' };
+    }
+  } catch {
+    return { ok: false, status: 404, error: 'Requested file cannot be accessed.' };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    docId,
+    filePath: resolvedTarget,
+    mimeType: getMimeType(resolvedTarget),
+    fileSize: stat.size
+  };
+}
+
+function resolveParentImageFromBase(
+  docId: string,
+  baseDirPath: string,
+  upDepth: number,
+  subRelPath: string
+): LocalDocResolution {
+  let parentRoot = resolve(baseDirPath);
+  for (let i = 0; i < upDepth; i++) {
+    parentRoot = dirname(parentRoot);
+  }
+  return resolveInsideRoot(docId, parentRoot, subRelPath, true);
+}
+
 /**
  * Parses and validates a local-doc://<docId>/<relPath> URL against the database
  * with strict directory jail / path-traversal checks.
@@ -120,16 +193,111 @@ export function resolveLocalDocRequest(
     return { ok: false, status: 404, error: 'Document not found.' };
   }
 
-  // Reject null bytes and absolute/drive-prefixed paths immediately before resolving.
+  // Reject null bytes immediately before resolving.
   if (decodedRelPath.includes('\0')) {
     return { ok: false, status: 403, error: 'Invalid null byte in path.' };
   }
 
   const normalizedSlashes = decodedRelPath.replace(/\\/g, '/');
-  if (
-    normalizedSlashes.startsWith('/') ||
-    /^[a-zA-Z]:/.test(normalizedSlashes)
-  ) {
+
+  // 1) Absolute local image references (Markdown-only, image extensions only)
+  if (normalizedSlashes === '__abs__' || normalizedSlashes.startsWith('__abs__/')) {
+    if (doc.fileType !== 'md') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Absolute image paths are only allowed for Markdown documents.'
+      };
+    }
+    const rawAbsPath = normalizedSlashes.slice('__abs__/'.length);
+    const isWinAbs = /^[a-zA-Z]:\//.test(rawAbsPath);
+    const isPosixAbs = process.platform !== 'win32' && rawAbsPath.startsWith('/');
+    if (!rawAbsPath || (!isWinAbs && !isPosixAbs)) {
+      return { ok: false, status: 403, error: 'Invalid absolute image path.' };
+    }
+
+    const resolvedTarget = resolve(rawAbsPath);
+    if (!isImageFilePath(resolvedTarget)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Only image files are allowed for absolute Markdown references.'
+      };
+    }
+
+    let stat;
+    try {
+      stat = statSync(resolvedTarget);
+    } catch {
+      return { ok: false, status: 404, error: 'Requested image does not exist.' };
+    }
+    if (!stat.isFile()) {
+      return { ok: false, status: 404, error: 'Requested resource is not a file.' };
+    }
+
+    try {
+      const realTarget = realpathSync(resolvedTarget);
+      if (!isImageFilePath(realTarget)) {
+        return { ok: false, status: 403, error: 'Symlink target must be an image file.' };
+      }
+      const realStat = statSync(realTarget);
+      if (!realStat.isFile()) {
+        return { ok: false, status: 404, error: 'Requested resource is not a file.' };
+      }
+    } catch {
+      return { ok: false, status: 404, error: 'Requested image cannot be accessed.' };
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      docId: doc.id,
+      filePath: resolvedTarget,
+      mimeType: getMimeType(resolvedTarget),
+      fileSize: stat.size
+    };
+  }
+
+  // 2) Parent-directory image references: __up__/<N>/<relPath> (Markdown-only, 1 <= N <= 6, image extensions only)
+  if (normalizedSlashes === '__up__' || normalizedSlashes.startsWith('__up__/')) {
+    if (doc.fileType !== 'md') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Parent directory image paths are only allowed for Markdown documents.'
+      };
+    }
+    const match = /^__up__\/(\d+)\/(.+)$/.exec(normalizedSlashes);
+    if (!match) {
+      return { ok: false, status: 403, error: 'Invalid parent traversal path.' };
+    }
+    const upDepth = Number.parseInt(match[1], 10);
+    const subRelPath = match[2];
+    if (
+      !Number.isInteger(upDepth) ||
+      upDepth < 1 ||
+      upDepth > MAX_PARENT_TRAVERSAL_DEPTH ||
+      subRelPath.startsWith('/') ||
+      /^[a-zA-Z]:/.test(subRelPath) ||
+      subRelPath.split('/').some((seg) => seg === '..')
+    ) {
+      return { ok: false, status: 403, error: 'Parent traversal depth or path is forbidden.' };
+    }
+
+    const primary = resolveParentImageFromBase(doc.id, doc.dirPath, upDepth, subRelPath);
+    if (primary.ok || primary.status !== 404) {
+      return primary;
+    }
+
+    if (doc.storageMode === 'managed' && doc.originalPath) {
+      return resolveParentImageFromBase(doc.id, dirname(doc.originalPath), upDepth, subRelPath);
+    }
+
+    return primary;
+  }
+
+  // 3) Standard document-directory-jailed relative path
+  if (normalizedSlashes.startsWith('/') || /^[a-zA-Z]:/.test(normalizedSlashes)) {
     return { ok: false, status: 403, error: 'Absolute paths are forbidden.' };
   }
 
@@ -137,43 +305,23 @@ export function resolveLocalDocRequest(
   const effectiveRelPath =
     normalizedSlashes.trim() === '' ? basename(doc.filePath) : normalizedSlashes;
 
-  const rootDir = resolve(doc.dirPath);
-  const resolvedTarget = resolve(rootDir, effectiveRelPath);
-
-  if (!isPathInsideRoot(rootDir, resolvedTarget)) {
-    return { ok: false, status: 403, error: 'Path traversal outside document directory is forbidden.' };
+  const primary = resolveInsideRoot(doc.id, doc.dirPath, effectiveRelPath, false);
+  if (primary.ok || primary.status !== 404) {
+    return primary;
   }
 
-  let stat;
-  try {
-    stat = statSync(resolvedTarget);
-  } catch {
-    return { ok: false, status: 404, error: 'Requested file does not exist.' };
+  // Fallback for managed Markdown documents: look up missing relative images in originalPath directory.
+  if (
+    doc.fileType === 'md' &&
+    doc.storageMode === 'managed' &&
+    doc.originalPath &&
+    normalizedSlashes.trim() !== '' &&
+    isImageFilePath(effectiveRelPath)
+  ) {
+    return resolveInsideRoot(doc.id, dirname(doc.originalPath), effectiveRelPath, true);
   }
 
-  if (!stat.isFile()) {
-    return { ok: false, status: 404, error: 'Requested resource is not a file.' };
-  }
-
-  // Re-verify after resolving symlinks so symlinks cannot escape the document directory.
-  try {
-    const realRoot = realpathSync(rootDir);
-    const realTarget = realpathSync(resolvedTarget);
-    if (!isPathInsideRoot(realRoot, realTarget)) {
-      return { ok: false, status: 403, error: 'Symlink target outside document directory is forbidden.' };
-    }
-  } catch {
-    return { ok: false, status: 404, error: 'Requested file cannot be accessed.' };
-  }
-
-  return {
-    ok: true,
-    status: 200,
-    docId: doc.id,
-    filePath: resolvedTarget,
-    mimeType: getMimeType(resolvedTarget),
-    fileSize: stat.size
-  };
+  return primary;
 }
 
 /**
