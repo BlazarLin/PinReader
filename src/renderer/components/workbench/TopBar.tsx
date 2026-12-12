@@ -136,7 +136,7 @@ export function TopBar() {
         >
           <BrandLogoMark />
           <div className="hidden leading-tight sm:block">
-            <div className="text-sm font-semibold tracking-tight text-slate-900">DocWorkbench</div>
+            <div className="text-sm font-semibold tracking-tight text-slate-900">PinReader</div>
           </div>
         </button>
 

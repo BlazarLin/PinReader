@@ -1,8 +1,8 @@
 {
-  "name": "doc-workbench",
+  "name": "pinreader",
   "version": "0.1.0",
   "private": true,
-  "description": "Local desktop workbench for managing and reading Markdown, HTML, PDF, and TXT engineering documents",
+  "description": "PinReader — Local desktop workbench for pinning, managing, and reading Markdown, HTML, PDF, TXT, and image documents",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -13,7 +13,9 @@
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "package:win": "npm run build && electron-builder --win"
+    "package:win": "npm run build && electron-builder --win nsis --publish never",
+    "package:win:all": "npm run build && electron-builder --win nsis portable --publish never",
+    "patch:dev-icon": "node scripts/patch-dev-icon.mjs"
   },
   "dependencies": {
     "chokidar": "^4.0.3",

@@ -8,6 +8,8 @@ import { registerIpcHandlers } from './ipc';
 
 registerDocSchemePrivileges();
 
+// Keep legacy `doc-workbench` userData directory for zero-migration compatibility
+// with existing user databases (workbench.db) and managed-docs/ after renaming to PinReader.
 if (!app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', join(app.getPath('appData'), 'doc-workbench'));
 }
@@ -43,7 +45,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 680,
     show: false,
     autoHideMenuBar: true,
-    title: 'DocWorkbench — 文档管理工作台',
+    title: 'PinReader — 本地文档管理与阅读工作台',
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -108,7 +110,7 @@ function createMainWindow(): BrowserWindow {
 
 app.whenReady().then(() => {
   if (process.platform === 'win32') {
-    app.setAppUserModelId('com.docworkbench.app');
+    app.setAppUserModelId('com.pinreader.app');
   }
 
   const userDataDir = app.getPath('userData');

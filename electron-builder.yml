@@ -1,8 +1,13 @@
-appId: com.docworkbench.app
-productName: DocWorkbench
+appId: com.pinreader.app
+productName: PinReader
 directories:
   buildResources: build
   output: release
+publish:
+  provider: github
+  owner: BlazarLin
+  repo: PinReader
+  releaseType: release
 files:
   - out/**/*
   - package.json
@@ -21,3 +26,12 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PinReader
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  artifactName: PinReader-Setup-${version}.${ext}
+portable:
+  artifactName: PinReader-Portable-${version}.${ext}
