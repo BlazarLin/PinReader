@@ -3,11 +3,14 @@ import {
   AlertTriangle,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   CornerDownRight,
   Edit3,
   FilePlus2,
-  FolderOpen,
   Layers,
   Loader2,
   Plus,
@@ -19,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { DocumentCategory, NoteAnchor, NoteWithDocument } from '@shared/types';
 import { api } from '@renderer/lib/api';
+import { formatAnchorBadge, resolveNoteDisplay } from '@shared/noteDisplay';
 import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
 import {
   CATEGORY_MAP,
@@ -36,17 +40,6 @@ interface EditorModalState {
   title: string;
   quote: string;
   content: string;
-}
-
-function formatAnchorBadge(anchor: NoteAnchor | null | undefined): string {
-  if (!anchor) return '';
-  if (typeof anchor.page === 'number') return `第 ${anchor.page} 页`;
-  if (anchor.headingText) return `§ ${anchor.headingText}`;
-  if (anchor.headingId) return `§ ${anchor.headingId}`;
-  if (typeof anchor.line === 'number') return `第 ${anchor.line} 行`;
-  if (typeof anchor.percent === 'number') return `${Math.round(anchor.percent)}%`;
-  if (anchor.quote) return '选区摘录';
-  return '文档锚点';
 }
 
 function formatFullDateTime(ts: number): string {
@@ -91,6 +84,19 @@ function buildUpdatedAnchor(
   return trimmedQuote ? { type: 'selection', quote: trimmedQuote } : null;
 }
 
+function isLongText(text: string | null | undefined): boolean {
+  if (!text) return false;
+  if (text.length > 135) return true;
+  let breaks = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      breaks += 1;
+      if (breaks >= 2) return true;
+    }
+  }
+  return false;
+}
+
 export function NotesManagerPage() {
   const documents = useWorkbenchStore((s) => s.documents);
   const notesRevision = useWorkbenchStore((s) => s.notesRevision);
@@ -106,6 +112,9 @@ export function NotesManagerPage() {
   const [selectedDocumentId, setSelectedDocumentId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<DocumentCategory | 'all'>('all');
   const [viewMode, setViewMode] = useState<NotesViewMode>('timeline');
+
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(() => new Set());
+  const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(() => new Set());
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -219,6 +228,41 @@ export function NotesManagerPage() {
       (a, b) => b.latestUpdatedAt - a.latestUpdatedAt
     );
   }, [notes]);
+
+  const allGroupsCollapsed =
+    groupedNotes.length > 0 && groupedNotes.every((g) => collapsedGroupIds.has(g.documentId));
+
+  const toggleGroupCollapsed = (documentId: string) => {
+    setCollapsedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(documentId)) {
+        next.delete(documentId);
+      } else {
+        next.add(documentId);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllGroups = () => {
+    if (allGroupsCollapsed) {
+      setCollapsedGroupIds(new Set());
+    } else {
+      setCollapsedGroupIds(new Set(groupedNotes.map((g) => g.documentId)));
+    }
+  };
+
+  const toggleNoteExpanded = (noteId: string) => {
+    setExpandedNoteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) {
+        next.delete(noteId);
+      } else {
+        next.add(noteId);
+      }
+      return next;
+    });
+  };
 
   const hasActiveFilters =
     Boolean(query.trim()) ||
@@ -359,30 +403,146 @@ export function NotesManagerPage() {
     openDocument(note.documentId, note.anchor ?? undefined);
   };
 
-  const renderNoteCard = (note: NoteWithDocument, hideDocMeta = false) => {
+  const renderNoteRow = (note: NoteWithDocument, hideDocMeta = false) => {
     const fileTypeMeta = FILE_TYPE_META[note.documentFileType] ?? FILE_TYPE_META.txt;
     const categoryMeta = CATEGORY_MAP[note.documentCategory] ?? CATEGORY_MAP.uncategorized;
     const anchorBadge = formatAnchorBadge(note.anchor);
-    const quoteText = note.anchor?.quote?.trim() ?? '';
-    const hasSeparateAnnotation =
-      !quoteText ||
-      note.content.replace(/\s+/g, ' ').trim() !== quoteText.replace(/\s+/g, ' ').trim();
+    const display = resolveNoteDisplay(note);
+    const isExpanded = expandedNoteIds.has(note.id);
+    const expandable =
+      isLongText(display.excerptBody) ||
+      isLongText(display.displayAnnotation) ||
+      isLongText(display.displayQuote);
     const isConfirmingDelete = confirmDeleteId === note.id;
     const isDeleting = deletingId === note.id;
+
+    const handleBodyClick = () => {
+      if (!expandable) return;
+      const selection = window.getSelection()?.toString();
+      if (selection && selection.length > 0) return;
+      toggleNoteExpanded(note.id);
+    };
 
     return (
       <article
         key={note.id}
         data-testid={`note-card-${note.id}`}
-        className="group rounded-2xl border border-slate-200/85 bg-white p-4 shadow-2xs transition hover:border-indigo-200/90 hover:shadow-xs"
+        className="group px-3.5 py-2 transition-colors hover:bg-slate-50/85"
       >
-        {/* Top Meta Row */}
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        {/* Row 1: Core Deduplicated Content + Right Compact Actions */}
+        <div className="flex items-start justify-between gap-3">
+          <div
+            onClick={handleBodyClick}
+            className={`min-w-0 flex-1 ${expandable ? 'cursor-pointer' : ''}`}
+          >
+            {display.isPureExcerpt ? (
+              <div className="border-l-2 border-amber-400 pl-2.5">
+                {display.displayTitle && (
+                  <h3 className="mb-0.5 text-[13px] font-semibold leading-snug text-slate-900">
+                    {display.displayTitle}
+                  </h3>
+                )}
+                <p
+                  className={`whitespace-pre-wrap text-[13px] leading-[1.45] text-slate-700 ${
+                    isExpanded ? '' : 'line-clamp-3'
+                  }`}
+                >
+                  {display.excerptBody}
+                </p>
+              </div>
+            ) : (
+              <div>
+                {display.displayTitle && (
+                  <h3 className="mb-0.5 text-[13px] font-semibold leading-snug text-slate-900">
+                    {display.displayTitle}
+                  </h3>
+                )}
+                {display.displayQuote && (
+                  <blockquote
+                    className={`mb-1 rounded-r border-l-2 border-amber-400 bg-amber-50/55 py-0.5 pl-2 pr-1.5 text-[12px] leading-snug text-slate-500 ${
+                      isExpanded ? '' : 'line-clamp-2'
+                    }`}
+                  >
+                    {display.displayQuote}
+                  </blockquote>
+                )}
+                {display.displayAnnotation && (
+                  <p
+                    className={`whitespace-pre-wrap text-[13px] leading-[1.45] text-slate-800 ${
+                      isExpanded ? '' : 'line-clamp-3'
+                    }`}
+                  >
+                    {display.displayAnnotation}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Right Compact Inline Actions */}
+          <div className="flex shrink-0 items-center gap-1 pt-0.5">
+            {isConfirmingDelete ? (
+              <div className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px]">
+                <span className="font-medium text-rose-700">删除?</span>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => void handleConfirmDelete(note.id)}
+                  className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-[11px] font-medium text-white transition hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {isDeleting && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                  <span>确认</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="rounded bg-white px-1.5 py-0.5 text-[11px] text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50"
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleJumpToSource(note)}
+                  title="跳转至原文对应位置并高亮"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-amber-200/80 bg-amber-50/65 px-2 py-0.5 text-[11px] font-medium text-amber-800 transition hover:border-amber-300 hover:bg-amber-100/80"
+                >
+                  <CornerDownRight className="h-3 w-3" />
+                  <span>跳转</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="编辑笔记"
+                  title="编辑笔记"
+                  onClick={() => openEditModal(note)}
+                  className="rounded-md p-1 text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="删除笔记"
+                  title="删除笔记"
+                  onClick={() => setConfirmDeleteId(note.id)}
+                  className="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Ultra-thin Meta Line */}
+        <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-none text-slate-400">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {!hideDocMeta && (
               <>
                 <span
-                  className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${fileTypeMeta.badgeClass}`}
+                  className={`inline-flex shrink-0 items-center rounded border px-1 py-[1px] text-[10px] font-semibold leading-tight ${fileTypeMeta.badgeClass}`}
                 >
                   {fileTypeMeta.short}
                 </span>
@@ -390,19 +550,19 @@ export function NotesManagerPage() {
                   type="button"
                   onClick={() => handleJumpToSource(note)}
                   title={`打开《${note.documentTitle}》`}
-                  className="max-w-[260px] truncate text-xs font-medium text-slate-700 transition hover:text-indigo-600 hover:underline sm:max-w-[360px]"
+                  className="max-w-[240px] truncate text-[11px] font-medium text-slate-500 transition hover:text-indigo-600 hover:underline sm:max-w-[340px]"
                 >
                   {note.documentTitle}
                 </button>
-                <span
-                  className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${categoryMeta.badgeClass}`}
-                >
-                  {categoryMeta.label}
+                <span className="text-slate-300">·</span>
+                <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-slate-400">
+                  <span className={`h-1.5 w-1.5 rounded-full ${categoryMeta.dotClass}`} />
+                  <span>{categoryMeta.label}</span>
                 </span>
                 {note.documentLinkStatus === 'missing' && (
-                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-600">
                     <AlertTriangle className="h-2.5 w-2.5" />
-                    已失链
+                    失链
                   </span>
                 )}
               </>
@@ -413,148 +573,69 @@ export function NotesManagerPage() {
                 type="button"
                 onClick={() => handleJumpToSource(note)}
                 title="点击跳转至原文对应位置并高亮"
-                className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100"
+                className="inline-flex max-w-[200px] items-center gap-0.5 truncate rounded bg-indigo-50/85 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 transition hover:bg-indigo-100"
               >
-                <Bookmark className="h-3 w-3 shrink-0" />
+                <Bookmark className="h-2.5 w-2.5 shrink-0" />
                 <span className="truncate">{anchorBadge}</span>
+              </button>
+            )}
+
+            {expandable && (
+              <button
+                type="button"
+                onClick={() => toggleNoteExpanded(note.id)}
+                className="text-[10px] font-medium text-indigo-500 transition hover:text-indigo-700"
+              >
+                {isExpanded ? '收起' : '展开全文'}
               </button>
             )}
           </div>
 
           <span
             title={`更新于 ${formatFullDateTime(note.updatedAt)}`}
-            className="inline-flex shrink-0 items-center gap-1 text-[11px] text-slate-400"
+            className="inline-flex shrink-0 items-center gap-1 text-[10px] text-slate-400"
           >
-            <Clock className="h-3 w-3" />
+            <Clock className="h-2.5 w-2.5" />
             <span>{formatRelativeTime(note.updatedAt)}</span>
           </span>
-        </div>
-
-        {/* Note Title */}
-        {note.title && (
-          <h3 className="mb-2 text-sm font-semibold text-slate-900">{note.title}</h3>
-        )}
-
-        {/* Excerpt Blockquote */}
-        {quoteText && (
-          <blockquote className="mb-2.5 rounded-r-xl border-l-[3px] border-amber-400 bg-amber-50/75 px-3 py-2 text-xs leading-relaxed text-slate-700">
-            <div className="mb-0.5 flex items-center gap-1 text-[10px] font-medium text-amber-700/90">
-              <Quote className="h-3 w-3" />
-              <span>原文摘录</span>
-            </div>
-            <p className="whitespace-pre-wrap">{quoteText}</p>
-          </blockquote>
-        )}
-
-        {/* Annotation Body */}
-        {hasSeparateAnnotation && (
-          <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-slate-700">
-            {note.content}
-          </p>
-        )}
-
-        {/* Footer Actions */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
-          <button
-            type="button"
-            onClick={() => handleJumpToSource(note)}
-            className="inline-flex items-center gap-1 rounded-lg border border-amber-200/90 bg-amber-50/70 px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:border-amber-300 hover:bg-amber-100/80"
-          >
-            <CornerDownRight className="h-3.5 w-3.5" />
-            <span>跳转原文</span>
-          </button>
-
-          <div className="flex items-center gap-1.5">
-            {isConfirmingDelete ? (
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/80 px-2 py-1 text-xs">
-                <span className="text-[11px] font-medium text-rose-700">确定删除？</span>
-                <button
-                  type="button"
-                  disabled={isDeleting}
-                  onClick={() => void handleConfirmDelete(note.id)}
-                  className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-rose-700 disabled:opacity-50"
-                >
-                  {isDeleting && <Loader2 className="h-3 w-3 animate-spin" />}
-                  <span>确认删除</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isDeleting}
-                  onClick={() => setConfirmDeleteId(null)}
-                  className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50"
-                >
-                  取消
-                </button>
-              </div>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openEditModal(note)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50/60 hover:text-indigo-700"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  <span>编辑</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteId(note.id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>删除</span>
-                </button>
-              </>
-            )}
-          </div>
         </div>
       </article>
     );
   };
 
   return (
-    <div className="h-full overflow-y-auto bg-[#f8fafc]">
-      <div className="mx-auto max-w-6xl space-y-4 px-5 py-5 sm:px-7">
-        {/* Header & Summary Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100/90 text-amber-700">
-                <StickyNote className="h-4 w-4" />
-              </div>
-              <h1 className="text-lg font-semibold text-slate-900">全部笔记</h1>
-              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200/70">
-                {hasActiveFilters ? `${notes.length} / ${totalNotesCount}` : totalNotesCount}
-              </span>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              跨文档集中管理所有阅读批注与原文摘录 · 当前展示 {notes.length} 条笔记，覆盖{' '}
-              {coveredDocumentCount} 篇文档
-            </p>
+    <div className="flex h-full flex-col overflow-hidden bg-[#f8fafc]">
+      {/* Compact Sticky Control Bar (~48px single row) */}
+      <header
+        data-testid="notes-toolbar"
+        className="shrink-0 border-b border-slate-200/85 bg-white/95 px-4 py-2 backdrop-blur-sm sm:px-6"
+      >
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+          {/* Title & Compact Counters */}
+          <div className="flex items-center gap-1.5">
+            <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-amber-100/90 text-amber-700">
+              <StickyNote className="h-3.5 w-3.5" />
+            </span>
+            <h1 className="text-[14px] font-semibold text-slate-900">全部笔记</h1>
+            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-200/60">
+              {hasActiveFilters ? `${notes.length} / ${totalNotesCount}` : totalNotesCount}
+            </span>
+            <span className="hidden text-[11px] text-slate-400 sm:inline">
+              · {coveredDocumentCount} 篇文档
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => openCreateModal()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-700"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新建笔记</span>
-          </button>
-        </div>
-
-        {/* Filter & Search Bar */}
-        <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs">
-          <div className="flex flex-wrap items-center gap-2.5">
+          {/* Inline Search, Filters, View Switch & Primary Action */}
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5">
             {/* Search Input */}
-            <div className="flex min-w-[220px] flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-1.5 focus-within:border-indigo-400 focus-within:bg-white">
+            <div className="flex h-7 min-w-[160px] max-w-[260px] flex-1 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2 focus-within:border-indigo-400 focus-within:bg-white">
               <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               <input
                 type="text"
                 aria-label="搜索笔记"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="实时搜索笔记标题、批注正文、原文摘录或所属文档名..."
+                placeholder="搜索笔记、摘录或文档..."
                 className="w-full bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
               />
               {query && (
@@ -564,19 +645,19 @@ export function NotesManagerPage() {
                   onClick={() => setQuery('')}
                   className="text-slate-400 hover:text-slate-700"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                 </button>
               )}
             </div>
 
-            {/* Document Select */}
+            {/* Document Filter */}
             <select
               aria-label="按所属文档筛选"
               value={selectedDocumentId}
               onChange={(e) => setSelectedDocumentId(e.target.value)}
-              className="h-8 max-w-[240px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700 outline-none focus:border-indigo-400"
+              className="h-7 max-w-[168px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-indigo-400"
             >
-              <option value="all">全部所属文档 ({documents.length})</option>
+              <option value="all">全部文档 ({documents.length})</option>
               {sortedDocuments.map((doc) => (
                 <option key={doc.id} value={doc.id}>
                   [{FILE_TYPE_META[doc.fileType]?.short ?? doc.fileType.toUpperCase()}] {doc.title}
@@ -584,198 +665,248 @@ export function NotesManagerPage() {
               ))}
             </select>
 
-            {/* View Mode Toggle */}
-            <div className="flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewMode('timeline')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  viewMode === 'timeline'
-                    ? 'bg-white text-indigo-700 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <Clock className="h-3.5 w-3.5" />
-                <span>时间流</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('grouped')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  viewMode === 'grouped'
-                    ? 'bg-white text-indigo-700 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <Layers className="h-3.5 w-3.5" />
-                <span>按文档分组</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Category Filter Pills */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-0.5 text-[11px] font-medium text-slate-400">分类：</span>
-              <button
-                type="button"
-                onClick={() => setSelectedCategory('all')}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
-                  selectedCategory === 'all'
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                全部
-              </button>
-              {CATEGORY_OPTIONS.map((cat) => {
-                const active = selectedCategory === cat.value;
-                return (
-                  <button
-                    key={cat.value}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat.value)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
-                      active
-                        ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span className={`h-1.5 w-1.5 rounded-full ${cat.dotClass}`} />
-                    <span>{cat.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {/* Category Compact Filter */}
+            <select
+              aria-label="按分类筛选"
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value as DocumentCategory | 'all')}
+              className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-indigo-400"
+            >
+              <option value="all">全部分类</option>
+              {CATEGORY_OPTIONS.map((cat) => (
+                <option key={cat.value} value={cat.value}>
+                  {cat.label}
+                </option>
+              ))}
+            </select>
 
             {hasActiveFilters && (
               <button
                 type="button"
                 onClick={resetFilters}
-                className="text-xs font-medium text-indigo-600 transition hover:text-indigo-700"
+                className="h-7 rounded-lg px-2 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-50"
               >
-                清空全部筛选
+                重置
               </button>
             )}
+
+            {/* View Mode Toggle */}
+            <div className="flex h-7 items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                data-testid="view-mode-timeline"
+                onClick={() => setViewMode('timeline')}
+                className={`inline-flex h-full items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                  viewMode === 'timeline'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                <span>时间流</span>
+              </button>
+              <button
+                type="button"
+                data-testid="view-mode-grouped"
+                onClick={() => setViewMode('grouped')}
+                className={`inline-flex h-full items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                  viewMode === 'grouped'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Layers className="h-3 w-3" />
+                <span>按文档分组</span>
+              </button>
+            </div>
+
+            {/* Expand/Collapse All (Grouped View Only) */}
+            {viewMode === 'grouped' && groupedNotes.length > 0 && (
+              <button
+                type="button"
+                data-testid="toggle-all-groups-btn"
+                onClick={toggleAllGroups}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50/70 hover:text-indigo-700"
+              >
+                {allGroupsCollapsed ? (
+                  <>
+                    <ChevronsUpDown className="h-3.5 w-3.5" />
+                    <span>全部展开</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronsDownUp className="h-3.5 w-3.5" />
+                    <span>全部折叠</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {/* New Note Button */}
+            <button
+              type="button"
+              onClick={() => openCreateModal()}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-xs font-medium text-white shadow-2xs transition hover:bg-indigo-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建</span>
+            </button>
           </div>
         </div>
+      </header>
 
-        {/* Main Notes Content */}
-        {loading && notes.length === 0 ? (
-          <div className="flex items-center justify-center rounded-2xl border border-slate-200/80 bg-white py-16 text-xs text-slate-500">
-            <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-500" />
-            <span>正在加载笔记...</span>
-          </div>
-        ) : notes.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300/90 bg-white px-6 py-14 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-50 text-amber-600">
-              <StickyNote className="h-6 w-6" />
+      {/* Scrollable Notes Review Canvas */}
+      <div data-testid="notes-scroll-container" className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-6xl px-4 py-3 sm:px-6">
+          {loading && notes.length === 0 ? (
+            <div className="flex items-center justify-center rounded-xl border border-slate-200/80 bg-white py-14 text-xs text-slate-500">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-500" />
+              <span>正在加载笔记...</span>
             </div>
-            <h2 className="text-sm font-semibold text-slate-800">
-              {hasActiveFilters ? '没有匹配当前筛选条件的笔记' : '还没有任何阅读笔记'}
-            </h2>
-            <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-              {hasActiveFilters
-                ? '可以尝试调整关键词、切换文档或重置分类筛选。'
-                : '在阅读文档时划选文字可一键摘录并绑定段落锚点，也可以直接在这里为任意文档新建笔记。'}
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              {hasActiveFilters ? (
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                >
-                  重置筛选
-                </button>
-              ) : documents.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => void pickAndIngestFiles()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-700"
-                >
-                  <FilePlus2 className="h-3.5 w-3.5" />
-                  <span>先导入文档</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => openCreateModal()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-700"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>写下第一条笔记</span>
-                </button>
-              )}
+          ) : notes.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300/90 bg-white px-6 py-12 text-center">
+              <div className="mx-auto mb-2.5 flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+                <StickyNote className="h-5 w-5" />
+              </div>
+              <h2 className="text-sm font-semibold text-slate-800">
+                {hasActiveFilters ? '没有匹配当前筛选条件的笔记' : '还没有任何阅读笔记'}
+              </h2>
+              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-slate-500">
+                {hasActiveFilters
+                  ? '可以尝试调整关键词、切换文档或重置分类筛选。'
+                  : '在阅读文档时划选文字可一键摘录并绑定段落锚点，也可以直接在这里为任意文档新建笔记。'}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                  >
+                    重置筛选
+                  </button>
+                ) : documents.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void pickAndIngestFiles()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-indigo-700"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    <span>先导入文档</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openCreateModal()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-indigo-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>写下第一条笔记</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ) : viewMode === 'timeline' ? (
-          <div className="space-y-3">{notes.map((note) => renderNoteCard(note, false))}</div>
-        ) : (
-          <div className="space-y-5">
-            {groupedNotes.map((group) => {
-              const fileTypeMeta =
-                FILE_TYPE_META[group.documentFileType] ?? FILE_TYPE_META.txt;
-              const categoryMeta =
-                CATEGORY_MAP[group.documentCategory] ?? CATEGORY_MAP.uncategorized;
-              return (
-                <section
-                  key={group.documentId}
-                  className="overflow-hidden rounded-2xl border border-slate-200/90 bg-slate-50/70"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-4 py-3">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <FolderOpen className="h-4 w-4 shrink-0 text-indigo-500" />
-                      <span
-                        className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${fileTypeMeta.badgeClass}`}
-                      >
-                        {fileTypeMeta.short}
-                      </span>
+          ) : viewMode === 'timeline' ? (
+            <div
+              data-testid="notes-timeline-list"
+              className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200/85 bg-white shadow-2xs"
+            >
+              {notes.map((note) => renderNoteRow(note, false))}
+            </div>
+          ) : (
+            <div data-testid="notes-grouped-list" className="space-y-2.5">
+              {groupedNotes.map((group) => {
+                const fileTypeMeta =
+                  FILE_TYPE_META[group.documentFileType] ?? FILE_TYPE_META.txt;
+                const categoryMeta =
+                  CATEGORY_MAP[group.documentCategory] ?? CATEGORY_MAP.uncategorized;
+                const isCollapsed = collapsedGroupIds.has(group.documentId);
+
+                return (
+                  <section
+                    key={group.documentId}
+                    data-testid={`note-group-${group.documentId}`}
+                    className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-2xs"
+                  >
+                    {/* Collapsible Document Group Header */}
+                    <div
+                      className={`flex items-center justify-between gap-2 bg-slate-50/85 px-3 py-2 transition-colors hover:bg-slate-100/80 ${
+                        isCollapsed ? '' : 'border-b border-slate-200/80'
+                      }`}
+                    >
                       <button
                         type="button"
-                        onClick={() => openDocument(group.documentId)}
-                        className="max-w-[320px] truncate text-sm font-semibold text-slate-900 transition hover:text-indigo-600 hover:underline sm:max-w-[460px]"
+                        data-testid={`group-toggle-${group.documentId}`}
+                        aria-expanded={!isCollapsed}
+                        onClick={() => toggleGroupCollapsed(group.documentId)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
-                        {group.documentTitle}
+                        {isCollapsed ? (
+                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
+                        )}
+                        <span
+                          className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${fileTypeMeta.badgeClass}`}
+                        >
+                          {fileTypeMeta.short}
+                        </span>
+                        <span className="truncate text-[13px] font-semibold text-slate-900">
+                          {group.documentTitle}
+                        </span>
+                        <span
+                          className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${categoryMeta.badgeClass}`}
+                        >
+                          {categoryMeta.label}
+                        </span>
+                        {group.documentLinkStatus === 'missing' && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            已失链
+                          </span>
+                        )}
+                        <span className="shrink-0 rounded-full bg-slate-200/75 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                          {group.items.length} 条笔记
+                        </span>
                       </button>
-                      <span
-                        className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${categoryMeta.badgeClass}`}
-                      >
-                        {categoryMeta.label}
-                      </span>
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                        {group.items.length} 条笔记
-                      </span>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openCreateModal(group.documentId)}
+                          title="为该文档追加笔记"
+                          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>追加</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDocument(group.documentId)}
+                          title="打开文档"
+                          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          <CornerDownRight className="h-3 w-3" />
+                          <span>打开</span>
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openCreateModal(group.documentId)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+                    {/* Group Notes List (hidden when collapsed; no redundant doc metadata inside) */}
+                    {!isCollapsed && (
+                      <div
+                        data-testid={`group-items-${group.documentId}`}
+                        className="divide-y divide-slate-100 bg-white"
                       >
-                        <Plus className="h-3 w-3" />
-                        <span>追加笔记</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openDocument(group.documentId)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-                      >
-                        <CornerDownRight className="h-3 w-3" />
-                        <span>打开文档</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5 p-3">
-                    {group.items.map((note) => renderNoteCard(note, true))}
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-        )}
+                        {group.items.map((note) => renderNoteRow(note, true))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Create / Edit Note Modal */}

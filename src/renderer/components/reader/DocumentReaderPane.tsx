@@ -57,20 +57,6 @@ function defaultProgressTypeForFile(fileType: DocumentFileType): ProgressType {
   return 'scroll_percent';
 }
 
-function buildQuickExcerptTitle(detail: NonNullable<ViewerSelectionDetail>): string {
-  const clean = detail.text.replace(/\s+/g, ' ').trim();
-  if (clean.length > 0) {
-    const firstClause = clean.split(/[。！？!?；;\n]/)[0]?.trim() || clean;
-    return firstClause.length > 32 ? `${firstClause.slice(0, 32)}…` : firstClause;
-  }
-  const { anchor } = detail;
-  if (typeof anchor.page === 'number') return `第 ${anchor.page} 页摘录`;
-  if (anchor.headingText) return `§ ${anchor.headingText}`;
-  if (typeof anchor.line === 'number') return `第 ${anchor.line} 行摘录`;
-  if (typeof anchor.percent === 'number') return `${Math.round(anchor.percent)}% 处摘录`;
-  return '文档摘录';
-}
-
 export function DocumentReaderPane({
   doc,
   allDocuments,
@@ -469,7 +455,7 @@ export function DocumentReaderPane({
     try {
       await api.notes.create({
         documentId: currentDocRef.current.id,
-        title: buildQuickExcerptTitle(selectionDetail),
+        title: '',
         content: cleanText,
         anchor
       });

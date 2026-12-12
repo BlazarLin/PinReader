@@ -37,6 +37,7 @@ import type {
   ReadingProgress
 } from '@shared/types';
 import { api } from '@renderer/lib/api';
+import { formatAnchorBadge, resolveNoteDisplay } from '@shared/noteDisplay';
 import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
 import type { ViewerSelectionDetail } from '@renderer/viewers/types';
 import type { DrawerTab } from './ReaderToolbar';
@@ -106,26 +107,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatAnchorBadge(anchor: NoteAnchor | null | undefined): string {
-  if (!anchor) return '';
-  if (typeof anchor.page === 'number') return `第 ${anchor.page} 页`;
-  if (anchor.headingText) return `§ ${anchor.headingText}`;
-  if (anchor.headingId) return `§ ${anchor.headingId}`;
-  if (typeof anchor.line === 'number') return `第 ${anchor.line} 行`;
-  if (typeof anchor.percent === 'number') return `${Math.round(anchor.percent)}%`;
-  if (anchor.quote) return '选区摘录';
-  return '文档锚点';
-}
-
-function buildAutoNoteTitle(quote: string, anchor: NoteAnchor | null): string {
-  const clean = quote.replace(/\s+/g, ' ').trim();
-  if (clean.length > 0) {
-    const firstSentence = clean.split(/[。！？!?；;\n]/)[0]?.trim() || clean;
-    return firstSentence.length > 32 ? `${firstSentence.slice(0, 32)}…` : firstSentence;
-  }
-  return formatAnchorBadge(anchor) || '摘录笔记';
 }
 
 function isBitmapImageDoc(doc: DocumentRecord): boolean {
@@ -416,9 +397,7 @@ export function ReaderSideDrawer({
     if (!finalContent || creatingNote) return;
 
     const finalAnchor = bindAnchor ? liveAnchor : null;
-    const finalTitle =
-      noteTitle.trim() ||
-      (attachedQuote ? buildAutoNoteTitle(attachedQuote, finalAnchor) : undefined);
+    const finalTitle = noteTitle.trim();
 
     setCreatingNote(true);
     try {
@@ -719,13 +698,13 @@ export function ReaderSideDrawer({
       </div>
 
       {/* Drawer Content */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {/* ================= TAB 1: NOTES ================= */}
         {activeTab === 'notes' && (
-          <div className="space-y-4">
+          <div className="space-y-3">
             {/* One-liner Summary */}
-            <section className="rounded-xl border border-slate-200/90 bg-slate-50/60 p-3">
-              <div className="mb-1.5 flex items-center justify-between">
+            <section className="rounded-xl border border-slate-200/90 bg-slate-50/60 p-2.5">
+              <div className="mb-1 flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-700">一句话摘要</span>
                 <button
                   type="button"
@@ -748,13 +727,13 @@ export function ReaderSideDrawer({
                 value={summaryDraft}
                 onChange={(e) => setSummaryDraft(e.target.value)}
                 placeholder="用一句话概括这份文档的核心结论，主页卡片将优先展示..."
-                className="w-full resize-none rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
+                className="w-full resize-none rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
               />
             </section>
 
             {/* New Excerpt / Note Form */}
-            <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
-              <div className="mb-2 flex items-center justify-between">
+            <section className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs">
+              <div className="mb-1.5 flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-800">新建锚点笔记 / 摘录</span>
                 <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-500">
                   <input
@@ -768,16 +747,16 @@ export function ReaderSideDrawer({
               </div>
 
               {bindAnchor && (
-                <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
-                    <Bookmark className="h-3 w-3" />
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+                    <Bookmark className="h-2.5 w-2.5" />
                     {formatAnchorBadge(liveAnchor)}
                   </span>
                 </div>
               )}
 
               {activeQuoteText && (
-                <div className="mb-2 rounded-lg border border-amber-200/90 bg-amber-50/70 p-2 text-[11px] text-amber-950">
+                <div className="mb-1.5 rounded-lg border border-amber-200/90 bg-amber-50/70 p-2 text-[11px] text-amber-950">
                   <div className="mb-1 flex items-center justify-between">
                     <label className="inline-flex cursor-pointer items-center gap-1 font-medium text-amber-900">
                       <input
@@ -808,7 +787,7 @@ export function ReaderSideDrawer({
                 </div>
               )}
 
-              <form onSubmit={(e) => void handleCreateNote(e)} className="space-y-2">
+              <form onSubmit={(e) => void handleCreateNote(e)} className="space-y-1.5">
                 <input
                   type="text"
                   value={noteTitle}
@@ -819,12 +798,12 @@ export function ReaderSideDrawer({
                       void submitCreateNote();
                     }
                   }}
-                  placeholder="笔记标题（可选，留空自动提取摘录首句）"
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
+                  placeholder="笔记标题（可选）"
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
                 />
                 <textarea
                   ref={noteTextareaRef}
-                  rows={3}
+                  rows={2}
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
                   onKeyDown={(e) => {
@@ -838,7 +817,7 @@ export function ReaderSideDrawer({
                       ? '输入批注或思考（可选，Ctrl+Enter 快速保存）...'
                       : '记录思考、关键参数或待跟进事项（Ctrl+Enter 快速保存）...'
                   }
-                  className="w-full resize-none rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
+                  className="w-full resize-none rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -859,148 +838,171 @@ export function ReaderSideDrawer({
             </section>
 
             {/* Notes List */}
-            <section className="space-y-2">
+            <section className="space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-500">
                 <span className="font-semibold text-slate-700">全部摘录 ({notes.length})</span>
                 {notesLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />}
               </div>
 
               {notes.length === 0 && !notesLoading ? (
-                <div className="rounded-xl border border-dashed border-slate-200 py-6 text-center text-xs text-slate-400">
+                <div className="rounded-xl border border-dashed border-slate-200 py-5 text-center text-xs text-slate-400">
                   暂无阅读笔记，在正文中划选文字即可一键加入笔记摘要
                 </div>
               ) : (
-                notes.map((note) => {
-                  const isEditing = editingNoteId === note.id;
-                  const quoteText = note.anchor?.quote?.trim() ?? '';
-                  const hasSeparateAnnotation =
-                    !quoteText ||
-                    note.content.replace(/\s+/g, ' ').trim() !==
-                      quoteText.replace(/\s+/g, ' ').trim();
-                  return (
-                    <div
-                      key={note.id}
-                      onClick={() => {
-                        if (!isEditing && note.anchor) {
-                          onJumpToAnchor(note.anchor);
-                        }
-                      }}
-                      className={`group rounded-xl border border-slate-200/90 bg-white p-3 transition hover:border-amber-300/90 hover:shadow-xs ${
-                        !isEditing && note.anchor ? 'cursor-pointer' : ''
-                      }`}
-                    >
-                      <div className="mb-1.5 flex items-center justify-between gap-1">
-                        {note.anchor ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onJumpToAnchor(note.anchor!);
-                            }}
-                            className="inline-flex max-w-[168px] items-center gap-1 truncate rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100"
-                            title="点击跳转到原文对应段落并高亮"
+                <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200/85 bg-white">
+                  {notes.map((note) => {
+                    const isEditing = editingNoteId === note.id;
+                    const display = resolveNoteDisplay(note);
+                    const anchorBadge = formatAnchorBadge(note.anchor);
+
+                    return (
+                      <div
+                        key={note.id}
+                        data-testid={`drawer-note-${note.id}`}
+                        onClick={() => {
+                          if (!isEditing && note.anchor) {
+                            onJumpToAnchor(note.anchor);
+                          }
+                        }}
+                        className={`group px-2.5 py-2 transition hover:bg-slate-50/85 ${
+                          !isEditing && note.anchor ? 'cursor-pointer' : ''
+                        }`}
+                      >
+                        {/* Body Content */}
+                        {isEditing ? (
+                          <div
+                            className="space-y-1.5"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            <Bookmark className="h-3 w-3 shrink-0" />
-                            <span className="truncate">{formatAnchorBadge(note.anchor)}</span>
-                          </button>
+                            {display.displayQuote && (
+                              <div className="border-l-2 border-amber-400 bg-amber-50/50 py-0.5 pl-2 pr-1 text-[11px] leading-snug text-slate-500 line-clamp-2">
+                                {display.displayQuote}
+                              </div>
+                            )}
+                            <textarea
+                              rows={3}
+                              value={editingNoteContent}
+                              onChange={(e) => setEditingNoteContent(e.target.value)}
+                              onKeyDown={(e) => {
+                                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSaveNoteEdit(note.id);
+                                }
+                              }}
+                              className="w-full rounded-md border border-indigo-300 p-1.5 text-xs text-slate-800 focus:outline-none"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingNoteId(null)}
+                                className="rounded px-2 py-0.5 text-[11px] text-slate-500 hover:bg-slate-100"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveNoteEdit(note.id)}
+                                className="rounded bg-indigo-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-700"
+                              >
+                                保存
+                              </button>
+                            </div>
+                          </div>
                         ) : (
-                          <span className="text-[11px] text-slate-400">文档笔记</span>
+                          <div>
+                            {display.displayTitle && (
+                              <div className="mb-0.5 text-xs font-semibold leading-snug text-slate-900">
+                                {display.displayTitle}
+                              </div>
+                            )}
+
+                            {display.isPureExcerpt ? (
+                              <p className="border-l-2 border-amber-400 pl-2 text-xs leading-[1.45] text-slate-700 whitespace-pre-wrap line-clamp-4">
+                                {display.excerptBody}
+                              </p>
+                            ) : (
+                              <>
+                                {display.displayQuote && (
+                                  <p className="mb-1 rounded-r border-l-2 border-amber-400 bg-amber-50/50 py-0.5 pl-2 pr-1 text-[11px] leading-snug text-slate-500 line-clamp-2">
+                                    {display.displayQuote}
+                                  </p>
+                                )}
+                                {display.displayAnnotation && (
+                                  <p className="whitespace-pre-wrap text-xs leading-[1.45] text-slate-800 line-clamp-4">
+                                    {display.displayAnnotation}
+                                  </p>
+                                )}
+                              </>
+                            )}
+                          </div>
                         )}
 
-                        <div
-                          className="flex shrink-0 items-center gap-0.5"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span className="mr-0.5 text-[10px] text-slate-400">
-                            {formatDateTime(note.updatedAt)}
-                          </span>
-                          {note.anchor && (
-                            <button
-                              type="button"
-                              onClick={() => onJumpToAnchor(note.anchor!)}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-700 opacity-80 transition hover:bg-amber-50 hover:opacity-100 group-hover:opacity-100"
-                              title="跳转到原文段落并高亮"
-                            >
-                              <CornerDownRight className="h-3 w-3" />
-                              <span>跳转原文</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingNoteId(note.id);
-                              setEditingNoteContent(note.content);
-                            }}
-                            className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100"
-                            title="编辑批注"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteNote(note.id)}
-                            className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100"
-                            title="删除"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
+                        {/* Compact Footer Meta + Actions */}
+                        {!isEditing && (
+                          <div className="mt-1.5 flex items-center justify-between gap-1.5">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {note.anchor && anchorBadge ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onJumpToAnchor(note.anchor!);
+                                  }}
+                                  className="inline-flex max-w-[140px] items-center gap-0.5 truncate rounded bg-indigo-50/90 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 transition hover:bg-indigo-100"
+                                  title="点击跳转到原文对应段落并高亮"
+                                >
+                                  <Bookmark className="h-2.5 w-2.5 shrink-0" />
+                                  <span className="truncate">{anchorBadge}</span>
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-400">文档笔记</span>
+                              )}
+                              <span className="shrink-0 text-[10px] text-slate-400">
+                                {formatDateTime(note.updatedAt)}
+                              </span>
+                            </div>
 
-                      {note.title && (
-                        <div className="mb-1.5 text-xs font-semibold text-slate-800">
-                          {note.title}
-                        </div>
-                      )}
-
-                      {quoteText && (
-                        <blockquote className="mb-1.5 rounded-r-md border-l-[3px] border-amber-400 bg-amber-50/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-700 transition group-hover:bg-amber-50">
-                          {quoteText}
-                        </blockquote>
-                      )}
-
-                      {isEditing ? (
-                        <div
-                          className="space-y-1.5"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <textarea
-                            rows={3}
-                            value={editingNoteContent}
-                            onChange={(e) => setEditingNoteContent(e.target.value)}
-                            onKeyDown={(e) => {
-                              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                                e.preventDefault();
-                                void handleSaveNoteEdit(note.id);
-                              }
-                            }}
-                            className="w-full rounded-md border border-indigo-300 p-1.5 text-xs text-slate-800 focus:outline-none"
-                          />
-                          <div className="flex justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setEditingNoteId(null)}
-                              className="rounded px-2 py-0.5 text-[11px] text-slate-500 hover:bg-slate-100"
+                            <div
+                              className="flex shrink-0 items-center gap-0.5"
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleSaveNoteEdit(note.id)}
-                              className="rounded bg-indigo-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-700"
-                            >
-                              保存
-                            </button>
+                              {note.anchor && (
+                                <button
+                                  type="button"
+                                  onClick={() => onJumpToAnchor(note.anchor!)}
+                                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-700 transition hover:bg-amber-50"
+                                  title="跳转到原文段落并高亮"
+                                >
+                                  <CornerDownRight className="h-2.5 w-2.5" />
+                                  <span>跳转</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingNoteId(note.id);
+                                  setEditingNoteContent(note.content);
+                                }}
+                                className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100"
+                                title="编辑批注"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteNote(note.id)}
+                                className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100"
+                                title="删除"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ) : hasSeparateAnnotation ? (
-                        <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700">
-                          {note.content}
-                        </p>
-                      ) : null}
-                    </div>
-                  );
-                })
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </section>
           </div>
