@@ -32,6 +32,7 @@ export interface ReaderToolbarProps {
   isSplitView?: boolean;
   focusMode: boolean;
   activeDrawerTab: DrawerTab | null;
+  notesCount?: number;
   viewerSlots?: ViewerToolbarSlots | null;
   onToggleFocusMode: () => void;
   onToggleDrawer: () => void;
@@ -69,6 +70,7 @@ export function ReaderToolbar({
   isSplitView = false,
   focusMode,
   activeDrawerTab,
+  notesCount = 0,
   viewerSlots,
   onToggleFocusMode,
   onToggleDrawer,
@@ -269,7 +271,7 @@ export function ReaderToolbar({
           <button
             type="button"
             onClick={onToggleDrawer}
-            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
+            className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
               activeDrawerTab !== null
                 ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
                 : 'border-transparent text-slate-600 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900'
@@ -277,10 +279,20 @@ export function ReaderToolbar({
             title={
               activeDrawerTab !== null
                 ? '收起知识抽屉'
-                : '打开知识抽屉（笔记 / 关联 / 快照 / AI）'
+                : notesCount > 0
+                  ? `打开知识抽屉（已有 ${notesCount} 条笔记摘要）`
+                  : '打开知识抽屉（笔记 / 关联 / 快照 / AI）'
             }
           >
             <PanelRight className="h-3.5 w-3.5" />
+            {notesCount > 0 && (
+              <span
+                className="pointer-events-none absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-semibold leading-none text-white tabular-nums shadow-2xs ring-1 ring-white"
+                aria-label={`${notesCount} 条笔记`}
+              >
+                {notesCount > 99 ? '99+' : notesCount}
+              </span>
+            )}
           </button>
 
           {/* 4. Focus Mode Toggle */}

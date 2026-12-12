@@ -13,7 +13,47 @@ import {
   X
 } from 'lucide-react';
 import { api } from '@renderer/lib/api';
-import type { ViewerCommonProps } from './types';
+import type { NoteAnchor } from '@shared/types';
+import type { ViewerCommonProps, ViewerSelectionRect } from './types';
+
+function normalizeTxtSnippet(str: string): string {
+  return str.replace(/\s+/g, ' ').trim();
+}
+
+function findLineByQuote(lines: string[], rawQuote: string, hintLine?: number): number | null {
+  const firstNonEmpty =
+    rawQuote
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((l) => normalizeTxtSnippet(l))
+      .find((l) => l.length >= 2) ?? normalizeTxtSnippet(rawQuote);
+  if (firstNonEmpty.length < 2) return null;
+
+  const needle = firstNonEmpty.slice(0, 80).toLowerCase();
+  const shortNeedle = firstNonEmpty.length > 32 ? firstNonEmpty.slice(0, 32).toLowerCase() : '';
+
+  // Check hintLine first if provided
+  if (typeof hintLine === 'number' && hintLine >= 1 && hintLine <= lines.length) {
+    const hintText = normalizeTxtSnippet(lines[hintLine - 1]).toLowerCase();
+    if (hintText.includes(needle) || (shortNeedle && hintText.includes(shortNeedle))) {
+      return hintLine;
+    }
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    if (normalizeTxtSnippet(lines[i]).toLowerCase().includes(needle)) {
+      return i + 1;
+    }
+  }
+  if (shortNeedle) {
+    for (let i = 0; i < lines.length; i++) {
+      if (normalizeTxtSnippet(lines[i]).toLowerCase().includes(shortNeedle)) {
+        return i + 1;
+      }
+    }
+  }
+  return null;
+}
 
 interface MatchLocation {
   lineIndex: number;
@@ -151,6 +191,7 @@ export function TxtViewer({
   isSplitView = false,
   onProgressChange,
   onSelectionChange,
+  onSelectionDetailChange,
   onReadError,
   onToolbarSlotsChange
 }: ViewerCommonProps) {
@@ -178,6 +219,9 @@ export function TxtViewer({
   const consumedFocusNonceRef = useRef<number>(0);
   const restoreReleaseTimerRef = useRef<number | null>(null);
   const rafScrollRef = useRef<number | null>(null);
+  const selectionDebounceRef = useRef<number | null>(null);
+  const activeFlashCleanupRef = useRef<(() => void) | null>(null);
+  const hadSelectionRef = useRef<boolean>(false);
 
   const latestProgressRef = useRef(doc.progress);
   if (!userScrolledRef.current) {
@@ -190,6 +234,8 @@ export function TxtViewer({
   onProgressChangeRef.current = onProgressChange;
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
+  const onSelectionDetailChangeRef = useRef(onSelectionDetailChange);
+  onSelectionDetailChangeRef.current = onSelectionDetailChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
   const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
@@ -201,9 +247,12 @@ export function TxtViewer({
     userScrolledRef.current = false;
     consumedFocusNonceRef.current = 0;
     restoredKeyRef.current = '';
+    hadSelectionRef.current = false;
     latestProgressRef.current = doc.progress;
     setScrollPercent(doc.progress.percent ?? 0);
     setCurrentLine(doc.progress.line ?? doc.progress.lineNumber ?? 1);
+    onSelectionChangeRef.current?.('');
+    onSelectionDetailChangeRef.current?.(null);
   }, [doc.id]);
 
   const handleToggleSearch = useCallback(() => {
@@ -310,19 +359,113 @@ export function TxtViewer({
     setActiveMatchIdx(0);
   }, [searchQuery, content]);
 
-  const scrollToLine = useCallback((lineNumber: number, smooth = true) => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const clamped = Math.max(1, Math.min(lines.length, Math.round(lineNumber)));
-    const target = container.querySelector<HTMLElement>(`[data-txt-line="${clamped}"]`);
-    if (target) {
-      isProgrammaticScrollRef.current = true;
-      target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
-      window.setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-      }, 380);
+  const flashLineElement = useCallback((el: HTMLElement) => {
+    if (activeFlashCleanupRef.current) {
+      activeFlashCleanupRef.current();
+      activeFlashCleanupRef.current = null;
     }
-  }, [lines.length]);
+
+    const prevBg = el.style.backgroundColor;
+    const prevShadow = el.style.boxShadow;
+    const prevTransition = el.style.transition;
+    let fadeTimer: number | null = null;
+    let clearTimer: number | null = null;
+    let cleaned = false;
+
+    const restore = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (fadeTimer !== null) window.clearTimeout(fadeTimer);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+      el.style.backgroundColor = prevBg;
+      el.style.boxShadow = prevShadow;
+      el.style.transition = prevTransition;
+    };
+
+    activeFlashCleanupRef.current = restore;
+    el.style.transition = 'background-color 0.25s ease, box-shadow 0.25s ease';
+    el.style.backgroundColor = 'rgba(251, 191, 36, 0.36)';
+    el.style.boxShadow = 'inset 3px 0 0 0 rgba(245, 158, 11, 0.9)';
+
+    fadeTimer = window.setTimeout(() => {
+      if (cleaned) return;
+      el.style.transition = 'background-color 0.9s ease, box-shadow 0.9s ease';
+      el.style.backgroundColor = 'rgba(251, 191, 36, 0)';
+      el.style.boxShadow = 'inset 3px 0 0 0 rgba(245, 158, 11, 0)';
+    }, 1450);
+
+    clearTimer = window.setTimeout(() => {
+      restore();
+      if (activeFlashCleanupRef.current === restore) {
+        activeFlashCleanupRef.current = null;
+      }
+    }, 2400);
+  }, []);
+
+  const scrollToLine = useCallback(
+    (lineNumber: number, smooth = true, highlight = false) => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const clamped = Math.max(1, Math.min(lines.length, Math.round(lineNumber)));
+      const target = container.querySelector<HTMLElement>(`[data-txt-line="${clamped}"]`);
+      if (target) {
+        isProgrammaticScrollRef.current = true;
+        target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+        if (highlight) {
+          flashLineElement(target);
+        }
+        setCurrentLine(clamped);
+        window.setTimeout(() => {
+          isProgrammaticScrollRef.current = false;
+        }, 380);
+      }
+    },
+    [lines.length, flashLineElement]
+  );
+
+  const jumpToAnchor = useCallback(
+    (anchor: NoteAnchor, smooth = true) => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+
+      let targetLine: number | null = null;
+      if (anchor.quote) {
+        targetLine = findLineByQuote(lines, anchor.quote, anchor.line);
+      }
+      if (targetLine === null && typeof anchor.line === 'number' && Number.isFinite(anchor.line)) {
+        targetLine = Math.max(1, Math.min(lines.length, Math.round(anchor.line)));
+      }
+      if (targetLine !== null) {
+        scrollToLine(targetLine, smooth, true);
+        return;
+      }
+
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (typeof anchor.scrollY === 'number' && Number.isFinite(anchor.scrollY) && anchor.scrollY >= 0) {
+        isProgrammaticScrollRef.current = true;
+        container.scrollTo({
+          top: maxScroll > 0 ? Math.min(maxScroll, Math.round(anchor.scrollY)) : Math.round(anchor.scrollY),
+          behavior: smooth ? 'smooth' : 'auto'
+        });
+        window.setTimeout(() => {
+          isProgrammaticScrollRef.current = false;
+        }, 380);
+        return;
+      }
+
+      if (typeof anchor.percent === 'number' && Number.isFinite(anchor.percent)) {
+        isProgrammaticScrollRef.current = true;
+        container.scrollTo({
+          top: Math.round((Math.min(100, Math.max(0, anchor.percent)) / 100) * maxScroll),
+          behavior: smooth ? 'smooth' : 'auto'
+        });
+        window.setTimeout(() => {
+          isProgrammaticScrollRef.current = false;
+        }, 380);
+      }
+    },
+    [lines, scrollToLine]
+  );
 
   // Scroll to active search highlight when navigating matches
   useEffect(() => {
@@ -374,20 +517,9 @@ export function TxtViewer({
         const currentFocus = latestFocusRequestRef.current;
         if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
           consumedFocusNonceRef.current = currentFocus.nonce;
-          if (typeof currentFocus.anchor.line === 'number') {
-            scrollToLine(currentFocus.anchor.line, false);
-            setCurrentLine(Math.max(1, Math.min(lines.length, Math.round(currentFocus.anchor.line))));
-            release();
-            return;
-          }
-          if (typeof currentFocus.anchor.percent === 'number') {
-            const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-            container.scrollTop = Math.round(
-              (Math.min(100, Math.max(0, currentFocus.anchor.percent)) / 100) * maxScroll
-            );
-            release();
-            return;
-          }
+          jumpToAnchor(currentFocus.anchor, false);
+          release();
+          return;
         }
 
         const progress = latestProgressRef.current;
@@ -430,28 +562,15 @@ export function TxtViewer({
       if (raf1 !== null) window.cancelAnimationFrame(raf1);
       if (raf2 !== null) window.cancelAnimationFrame(raf2);
     };
-  }, [loading, error, doc.id, reloadVersion, localReloadTick, lines.length, scrollToLine]);
+  }, [loading, error, doc.id, reloadVersion, localReloadTick, lines.length, scrollToLine, jumpToAnchor]);
 
   // Respond to runtime focusRequest (e.g. clicking note anchor)
   useEffect(() => {
     if (!focusRequest?.anchor || loading || error) return;
     if (focusRequest.nonce === consumedFocusNonceRef.current) return;
     consumedFocusNonceRef.current = focusRequest.nonce;
-    if (typeof focusRequest.anchor.line === 'number') {
-      scrollToLine(focusRequest.anchor.line, true);
-    } else if (typeof focusRequest.anchor.percent === 'number' && scrollContainerRef.current) {
-      const container = scrollContainerRef.current;
-      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-      isProgrammaticScrollRef.current = true;
-      container.scrollTo({
-        top: Math.round((Math.min(100, Math.max(0, focusRequest.anchor.percent)) / 100) * maxScroll),
-        behavior: 'smooth'
-      });
-      window.setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-      }, 380);
-    }
-  }, [focusRequest, loading, error, scrollToLine]);
+    jumpToAnchor(focusRequest.anchor, true);
+  }, [focusRequest, loading, error, jumpToAnchor]);
 
   const handleScroll = useCallback(() => {
     if (loading || isRestoringRef.current || isProgrammaticScrollRef.current) return;
@@ -500,6 +619,14 @@ export function TxtViewer({
       if (restoreReleaseTimerRef.current !== null) {
         window.clearTimeout(restoreReleaseTimerRef.current);
       }
+      if (selectionDebounceRef.current !== null) {
+        window.clearTimeout(selectionDebounceRef.current);
+      }
+      if (activeFlashCleanupRef.current) {
+        activeFlashCleanupRef.current();
+        activeFlashCleanupRef.current = null;
+      }
+      onSelectionDetailChangeRef.current?.(null);
     };
   }, []);
 
@@ -508,10 +635,104 @@ export function TxtViewer({
     setActiveMatchIdx((prev) => (prev + delta + matches.length) % matches.length);
   };
 
-  const handleMouseUp = () => {
-    const sel = window.getSelection()?.toString().trim() ?? '';
-    onSelectionChangeRef.current?.(sel);
-  };
+  const reportSelection = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const sel = window.getSelection();
+    if (!container || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      if (hadSelectionRef.current) {
+        hadSelectionRef.current = false;
+        onSelectionChangeRef.current?.('');
+        onSelectionDetailChangeRef.current?.(null);
+      }
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    const inTxt =
+      container.contains(range.startContainer) || container.contains(range.endContainer);
+    if (!inTxt) {
+      if (hadSelectionRef.current) {
+        hadSelectionRef.current = false;
+        onSelectionDetailChangeRef.current?.(null);
+      }
+      return;
+    }
+
+    const text = normalizeTxtSnippet(sel.toString());
+    if (text.length < 2) {
+      if (hadSelectionRef.current) {
+        hadSelectionRef.current = false;
+        onSelectionChangeRef.current?.('');
+        onSelectionDetailChangeRef.current?.(null);
+      }
+      return;
+    }
+
+    const startEl =
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as HTMLElement)
+        : range.startContainer.parentElement;
+    const lineHost = startEl?.closest<HTMLElement>('[data-txt-line]');
+    const parsedLine = lineHost ? Number.parseInt(lineHost.dataset.txtLine ?? '', 10) : Number.NaN;
+    const line = Number.isFinite(parsedLine) && parsedLine >= 1 ? parsedLine : currentLine;
+
+    let rectObj = range.getBoundingClientRect();
+    if (rectObj.width === 0 && rectObj.height === 0) {
+      const rects = range.getClientRects();
+      if (rects.length > 0) rectObj = rects[0];
+    }
+    const rect: ViewerSelectionRect | undefined =
+      rectObj.width > 0 || rectObj.height > 0
+        ? {
+            top: rectObj.top,
+            left: rectObj.left,
+            bottom: rectObj.bottom,
+            width: rectObj.width,
+            height: rectObj.height
+          }
+        : undefined;
+
+    const scrollY = Math.round(container.scrollTop);
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    const percent =
+      maxScroll > 0
+        ? Math.min(100, Math.max(0, Math.round((container.scrollTop / maxScroll) * 1000) / 10))
+        : scrollPercent;
+
+    hadSelectionRef.current = true;
+    onSelectionChangeRef.current?.(text);
+    onSelectionDetailChangeRef.current?.({
+      text,
+      anchor: {
+        type: 'selection',
+        line,
+        percent,
+        scrollY,
+        quote: text.slice(0, 400)
+      },
+      rect
+    });
+  }, [currentLine, scrollPercent]);
+
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      if (selectionDebounceRef.current !== null) {
+        window.clearTimeout(selectionDebounceRef.current);
+      }
+      selectionDebounceRef.current = window.setTimeout(() => {
+        selectionDebounceRef.current = null;
+        reportSelection();
+      }, 80);
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      if (selectionDebounceRef.current !== null) {
+        window.clearTimeout(selectionDebounceRef.current);
+        selectionDebounceRef.current = null;
+      }
+    };
+  }, [reportSelection]);
 
   const renderHighlightedLine = (text: string, lineIndex: number) => {
     const lineMatches = matchesByLine.get(lineIndex);
@@ -663,7 +884,8 @@ export function TxtViewer({
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        onMouseUp={handleMouseUp}
+        onMouseUp={reportSelection}
+        onKeyUp={reportSelection}
         className="min-h-0 flex-1 overflow-auto p-4 sm:p-6"
       >
         {loading ? (

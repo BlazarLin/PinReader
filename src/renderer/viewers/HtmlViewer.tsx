@@ -9,7 +9,8 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { api } from '@renderer/lib/api';
-import type { ViewerCommonProps } from './types';
+import type { NoteAnchor } from '@shared/types';
+import type { ViewerCommonProps, ViewerSelectionRect } from './types';
 
 interface HtmlAnchorItem {
   id: string;
@@ -139,6 +140,7 @@ export function HtmlViewer({
   focusRequest,
   onProgressChange,
   onSelectionChange,
+  onSelectionDetailChange,
   onReadError,
   onToolbarSlotsChange
 }: ViewerCommonProps) {
@@ -177,6 +179,8 @@ export function HtmlViewer({
   onProgressChangeRef.current = onProgressChange;
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
+  const onSelectionDetailChangeRef = useRef(onSelectionDetailChange);
+  onSelectionDetailChangeRef.current = onSelectionDetailChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
   const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
@@ -192,6 +196,8 @@ export function HtmlViewer({
     consumedFocusNonceRef.current = 0;
     latestProgressRef.current = doc.progress;
     setScrollPercent(typeof doc.progress.percent === 'number' ? doc.progress.percent : null);
+    onSelectionChangeRef.current?.('');
+    onSelectionDetailChangeRef.current?.(null);
   }, [doc.id]);
 
   // Reset per-reload user scroll lock so explicit reloads can restore position cleanly
@@ -263,27 +269,21 @@ export function HtmlViewer({
     if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
       consumedFocusNonceRef.current = currentFocus.nonce;
       const anchor = currentFocus.anchor;
-      if (anchor.headingId) {
-        const cleanId = anchor.headingId.replace(/^#/, '');
+      const cleanId = anchor.headingId ? anchor.headingId.replace(/^#/, '') : undefined;
+      if (
+        anchor.quote ||
+        cleanId ||
+        typeof anchor.scrollY === 'number' ||
+        typeof anchor.percent === 'number'
+      ) {
         win.postMessage(
           {
             __docWorkbench: true,
             docId: latestDocIdRef.current,
-            type: 'jump-anchor',
-            anchorId: cleanId,
+            type: 'jump-quote',
+            quote: anchor.quote,
             headingId: cleanId,
-            percent: anchor.percent
-          },
-          '*'
-        );
-        return;
-      }
-      if (typeof anchor.percent === 'number' && Number.isFinite(anchor.percent)) {
-        win.postMessage(
-          {
-            __docWorkbench: true,
-            docId: latestDocIdRef.current,
-            type: 'restore',
+            scrollY: anchor.scrollY,
             percent: anchor.percent
           },
           '*'
@@ -334,6 +334,15 @@ export function HtmlViewer({
             scrollY?: number;
             scrollTop?: number;
             headingId?: string;
+            headingText?: string;
+            text?: string;
+            rect?: {
+              top?: number;
+              left?: number;
+              bottom?: number;
+              width?: number;
+              height?: number;
+            };
             anchors?: Array<{ id?: string; label?: string; text?: string }>;
           }
         | null
@@ -374,6 +383,74 @@ export function HtmlViewer({
           if (normalized.length >= 60) break;
         }
         setAnchors(normalized);
+        return;
+      }
+
+      if (data.type === 'selection') {
+        const cleanText = typeof data.text === 'string' ? data.text.trim() : '';
+        onSelectionChangeRef.current?.(cleanText);
+        if (cleanText.length < 2) {
+          onSelectionDetailChangeRef.current?.(null);
+          return;
+        }
+
+        const iframeRect = iframeRef.current?.getBoundingClientRect();
+        let translatedRect: ViewerSelectionRect | undefined;
+        if (
+          iframeRect &&
+          data.rect &&
+          typeof data.rect.top === 'number' &&
+          Number.isFinite(data.rect.top) &&
+          typeof data.rect.left === 'number' &&
+          Number.isFinite(data.rect.left)
+        ) {
+          const width =
+            typeof data.rect.width === 'number' && Number.isFinite(data.rect.width)
+              ? data.rect.width
+              : 0;
+          const height =
+            typeof data.rect.height === 'number' && Number.isFinite(data.rect.height)
+              ? data.rect.height
+              : 0;
+          const bottomLocal =
+            typeof data.rect.bottom === 'number' && Number.isFinite(data.rect.bottom)
+              ? data.rect.bottom
+              : data.rect.top + height;
+          translatedRect = {
+            top: iframeRect.top + data.rect.top,
+            left: iframeRect.left + data.rect.left,
+            bottom: iframeRect.top + bottomLocal,
+            width,
+            height
+          };
+        }
+
+        const anchor: NoteAnchor = {
+          type: 'selection',
+          quote: cleanText.slice(0, 400),
+          headingId:
+            typeof data.headingId === 'string' && data.headingId.trim()
+              ? data.headingId.trim()
+              : undefined,
+          headingText:
+            typeof data.headingText === 'string' && data.headingText.trim()
+              ? data.headingText.trim()
+              : undefined,
+          scrollY:
+            typeof data.scrollY === 'number' && Number.isFinite(data.scrollY)
+              ? Math.max(0, Math.round(data.scrollY))
+              : undefined,
+          percent:
+            typeof data.percent === 'number' && Number.isFinite(data.percent)
+              ? Math.min(100, Math.max(0, Math.round(data.percent * 10) / 10))
+              : undefined
+        };
+
+        onSelectionDetailChangeRef.current?.({
+          text: cleanText,
+          anchor,
+          rect: translatedRect
+        });
         return;
       }
 
@@ -419,15 +496,44 @@ export function HtmlViewer({
   }, [postRestoreToIframe]);
 
   const jumpToAnchorInIframe = useCallback(
-    (headingId?: string, percent?: number) => {
+    (anchor: NoteAnchor) => {
       const iframe = iframeRef.current;
       if (!iframe) return;
 
-      const cleanId = headingId ? headingId.replace(/^#/, '') : '';
+      const cleanId = anchor.headingId ? anchor.headingId.replace(/^#/, '') : '';
+      const quote = anchor.quote?.trim() || undefined;
+      const scrollY =
+        typeof anchor.scrollY === 'number' && Number.isFinite(anchor.scrollY)
+          ? anchor.scrollY
+          : undefined;
+      const percent =
+        typeof anchor.percent === 'number' && Number.isFinite(anchor.percent)
+          ? anchor.percent
+          : undefined;
 
-      // Prefer same-origin direct DOM access only if available; otherwise use cross-origin postMessage bridge
+      // Always prefer the injected bridge when available so quote search + amber flash run natively inside the page
+      const win = iframe.contentWindow;
+      if (win && bridgeConnectedRef.current) {
+        if (quote || scrollY !== undefined || cleanId || percent !== undefined) {
+          win.postMessage(
+            {
+              __docWorkbench: true,
+              docId: latestDocIdRef.current,
+              type: quote || scrollY !== undefined ? 'jump-quote' : 'jump-anchor',
+              quote,
+              anchorId: cleanId || undefined,
+              headingId: cleanId || undefined,
+              scrollY,
+              percent
+            },
+            '*'
+          );
+          return;
+        }
+      }
+
+      // Direct same-origin DOM access fallback (when bridge isn't injected)
       try {
-        const win = iframe.contentWindow;
         const iframeDoc = iframe.contentDocument;
         if (win && iframeDoc) {
           isProgrammaticScrollRef.current = true;
@@ -440,12 +546,17 @@ export function HtmlViewer({
               iframeDoc.getElementById(cleanId) ??
               iframeDoc.querySelector<HTMLElement>(`[name="${CSS.escape(cleanId)}"]`);
             if (el) {
-              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
               return;
             }
           }
 
-          if (typeof percent === 'number' && Number.isFinite(percent)) {
+          if (scrollY !== undefined) {
+            win.scrollTo({ top: Math.max(0, Math.round(scrollY)), behavior: 'smooth' });
+            return;
+          }
+
+          if (percent !== undefined) {
             const docEl = iframeDoc.documentElement;
             const body = iframeDoc.body;
             const scrollHeight = Math.max(docEl?.scrollHeight ?? 0, body?.scrollHeight ?? 0);
@@ -461,34 +572,20 @@ export function HtmlViewer({
         // Cross-origin restriction (local-doc:// vs app origin) -> fall through to postMessage bridge
       }
 
-      const win = iframe.contentWindow;
-      if (win && (cleanId || (typeof percent === 'number' && Number.isFinite(percent)))) {
-        if (cleanId) {
-          win.postMessage(
-            {
-              __docWorkbench: true,
-              docId: latestDocIdRef.current,
-              type: 'jump-anchor',
-              anchorId: cleanId,
-              headingId: cleanId,
-              percent
-            },
-            '*'
-          );
-          return;
-        }
-        if (typeof percent === 'number' && Number.isFinite(percent)) {
-          win.postMessage(
-            {
-              __docWorkbench: true,
-              docId: latestDocIdRef.current,
-              type: 'restore',
-              percent: Math.min(100, Math.max(0, percent))
-            },
-            '*'
-          );
-          return;
-        }
+      if (win && (quote || cleanId || scrollY !== undefined || percent !== undefined)) {
+        win.postMessage(
+          {
+            __docWorkbench: true,
+            docId: latestDocIdRef.current,
+            type: 'jump-quote',
+            quote,
+            headingId: cleanId || undefined,
+            scrollY,
+            percent
+          },
+          '*'
+        );
+        return;
       }
 
       // Last-resort hash fallback only when bridge is unavailable
@@ -505,7 +602,7 @@ export function HtmlViewer({
     if (!focusRequest?.anchor || !iframeReady) return;
     if (focusRequest.nonce === consumedFocusNonceRef.current) return;
     consumedFocusNonceRef.current = focusRequest.nonce;
-    jumpToAnchorInIframe(focusRequest.anchor.headingId, focusRequest.anchor.percent);
+    jumpToAnchorInIframe(focusRequest.anchor);
   }, [focusRequest, iframeReady, jumpToAnchorInIframe]);
 
   const handleIframeLoad = useCallback(() => {
@@ -553,7 +650,7 @@ export function HtmlViewer({
       const currentFocus = latestFocusRequestRef.current;
       if (currentFocus?.anchor && currentFocus.nonce !== consumedFocusNonceRef.current) {
         consumedFocusNonceRef.current = currentFocus.nonce;
-        jumpToAnchorInIframe(currentFocus.anchor.headingId, currentFocus.anchor.percent);
+        jumpToAnchorInIframe(currentFocus.anchor);
       } else if (typeof savedScrollY === 'number' && savedScrollY > 0) {
         isProgrammaticScrollRef.current = true;
         win.scrollTo(0, savedScrollY);
@@ -614,9 +711,45 @@ export function HtmlViewer({
       };
 
       const handleSelection = () => {
+        if (bridgeConnectedRef.current) return;
         try {
-          const text = win.getSelection()?.toString().trim() ?? '';
+          const sel = win.getSelection();
+          const text = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, ' ').trim() : '';
           onSelectionChangeRef.current?.(text);
+          if (!sel || sel.rangeCount === 0 || text.length < 2) {
+            onSelectionDetailChangeRef.current?.(null);
+            return;
+          }
+          const range = sel.getRangeAt(0);
+          const r = range.getBoundingClientRect();
+          const iframeRect = iframe.getBoundingClientRect();
+          const top = win.scrollY || iframeDoc.documentElement?.scrollTop || 0;
+          const scrollHeight = Math.max(
+            iframeDoc.documentElement?.scrollHeight ?? 0,
+            iframeDoc.body?.scrollHeight ?? 0
+          );
+          const maxScroll = Math.max(0, scrollHeight - win.innerHeight);
+          const percent =
+            maxScroll <= 0 ? 100 : Math.min(100, Math.max(0, Math.round((top / maxScroll) * 1000) / 10));
+          onSelectionDetailChangeRef.current?.({
+            text,
+            anchor: {
+              type: 'selection',
+              quote: text.slice(0, 400),
+              scrollY: Math.round(top),
+              percent
+            },
+            rect:
+              r.width > 0 || r.height > 0
+                ? {
+                    top: iframeRect.top + r.top,
+                    left: iframeRect.left + r.left,
+                    bottom: iframeRect.top + r.bottom,
+                    width: r.width,
+                    height: r.height
+                  }
+                : undefined
+          });
         } catch {
           // ignore cross-origin error
         }
@@ -655,7 +788,7 @@ export function HtmlViewer({
           scrollPercent={scrollPercent}
           crossOriginLimited={crossOriginLimited}
           bridgeConnected={bridgeConnected}
-          onJumpAnchor={(headingId) => jumpToAnchorInIframe(headingId)}
+          onJumpAnchor={(headingId) => jumpToAnchorInIframe({ type: 'heading', headingId })}
           onCloseMenu={closeMenu}
         />
       )
@@ -664,6 +797,7 @@ export function HtmlViewer({
 
   useEffect(() => {
     return () => {
+      onSelectionDetailChangeRef.current?.(null);
       onToolbarSlotsChangeRef.current?.(null);
     };
   }, []);

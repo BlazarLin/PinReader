@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '@renderer/lib/api';
 import { IMAGE_EXTENSIONS, type NoteAnchor } from '@shared/types';
-import type { ViewerCommonProps } from './types';
+import type { ViewerCommonProps, ViewerSelectionRect } from './types';
 import './markdown.css';
 
 interface TocHeading {
@@ -732,6 +732,102 @@ function renderMarkdownDocument(
   return { html, headings };
 }
 
+function normalizeQuoteText(input: string): string {
+  return input.replace(/\s+/g, ' ').trim();
+}
+
+function findNearestPrecedingHeading(
+  bodyEl: HTMLElement,
+  node: Node
+): { headingId?: string; headingText?: string } {
+  const headings = bodyEl.querySelectorAll<HTMLElement>('[data-heading-slug]');
+  const targetEl = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  let matched: HTMLElement | null = null;
+  for (const el of headings) {
+    if (targetEl && (el === targetEl || el.contains(targetEl))) {
+      matched = el;
+      break;
+    }
+    const pos = el.compareDocumentPosition(node);
+    if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+      matched = el;
+    } else if ((pos & Node.DOCUMENT_POSITION_PRECEDING) !== 0) {
+      break;
+    }
+  }
+  if (!matched) return {};
+  return {
+    headingId: matched.dataset.headingSlug || undefined,
+    headingText: normalizeQuoteText(matched.textContent ?? '').slice(0, 80) || undefined
+  };
+}
+
+function findMarkdownQuoteElement(
+  bodyEl: HTMLElement,
+  rawQuote: string,
+  headingId?: string
+): HTMLElement | null {
+  const norm = normalizeQuoteText(rawQuote);
+  if (norm.length < 2) return null;
+
+  const primary = norm.slice(0, 80);
+  const shortNeedle = norm.length > 36 ? norm.slice(0, 36) : '';
+  const anchorEl = headingId
+    ? bodyEl.querySelector<HTMLElement>(`[data-heading-slug="${CSS.escape(headingId)}"]`)
+    : null;
+  const candidates = Array.from(
+    bodyEl.querySelectorAll<HTMLElement>(
+      'p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, article, section, div'
+    )
+  );
+
+  const search = (needle: string, ignoreCase: boolean): HTMLElement | null => {
+    if (!needle) return null;
+    const target = ignoreCase ? needle.toLowerCase() : needle;
+    const matches: Array<{ el: HTMLElement; len: number }> = [];
+
+    for (const el of candidates) {
+      if (el.classList.contains('md-code-header')) continue;
+      if (el.getClientRects().length === 0) continue;
+      const txt = normalizeQuoteText(el.textContent ?? '');
+      if (txt.length < target.length) continue;
+      const hay = ignoreCase ? txt.toLowerCase() : txt;
+      if (hay.includes(target)) {
+        matches.push({ el, len: txt.length });
+      }
+    }
+
+    if (matches.length === 0) return null;
+    const deepest = matches.filter(
+      (item, idx) => !matches.some((other, j) => idx !== j && item.el.contains(other.el))
+    );
+    let pool = deepest.length > 0 ? deepest : matches;
+
+    if (anchorEl && pool.length > 1) {
+      const afterAnchor = pool.filter(({ el }) => {
+        if (anchorEl === el || anchorEl.contains(el)) return true;
+        return (anchorEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      });
+      if (afterAnchor.length > 0) {
+        pool = afterAnchor;
+      }
+    }
+
+    let best = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      if (pool[i].len < best.len) best = pool[i];
+    }
+    return best.el;
+  };
+
+  return (
+    search(primary, false) ??
+    search(primary, true) ??
+    (shortNeedle ? search(shortNeedle, false) : null) ??
+    (shortNeedle ? search(shortNeedle, true) : null)
+  );
+}
+
 export function MarkdownViewer({
   doc,
   reloadVersion = 0,
@@ -739,6 +835,7 @@ export function MarkdownViewer({
   isSplitView = false,
   onProgressChange,
   onSelectionChange,
+  onSelectionDetailChange,
   onReadError,
   onToolbarSlotsChange
 }: ViewerCommonProps) {
@@ -763,6 +860,9 @@ export function MarkdownViewer({
   const rafScrollRef = useRef<number | null>(null);
   const restoreReleaseTimerRef = useRef<number | null>(null);
   const recalibrateTimerRef = useRef<number | null>(null);
+  const selectionDebounceRef = useRef<number | null>(null);
+  const activeFlashCleanupRef = useRef<(() => void) | null>(null);
+  const hadSelectionRef = useRef<boolean>(false);
 
   const latestProgressRef = useRef(doc.progress);
   if (!userScrolledRef.current) {
@@ -775,6 +875,8 @@ export function MarkdownViewer({
   onProgressChangeRef.current = onProgressChange;
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
+  const onSelectionDetailChangeRef = useRef(onSelectionDetailChange);
+  onSelectionDetailChangeRef.current = onSelectionDetailChange;
   const onReadErrorRef = useRef(onReadError);
   onReadErrorRef.current = onReadError;
   const onToolbarSlotsChangeRef = useRef(onToolbarSlotsChange);
@@ -787,8 +889,11 @@ export function MarkdownViewer({
     consumedFocusNonceRef.current = 0;
     restoredDocKeyRef.current = '';
     latestProgressRef.current = doc.progress;
+    hadSelectionRef.current = false;
     setScrollPercent(doc.progress.percent ?? 0);
     setActiveHeadingId(doc.progress.headingId ?? '');
+    onSelectionChangeRef.current?.('');
+    onSelectionDetailChangeRef.current?.(null);
   }, [doc.id]);
 
   // Collapse TOC automatically when entering split view to protect reading width
@@ -913,7 +1018,55 @@ export function MarkdownViewer({
     };
   }, [html, loading, error]);
 
-  // Helper to scroll to a heading or percent anchor
+  const flashAmberElement = useCallback((el: HTMLElement) => {
+    if (activeFlashCleanupRef.current) {
+      activeFlashCleanupRef.current();
+      activeFlashCleanupRef.current = null;
+    }
+
+    const prevBg = el.style.backgroundColor;
+    const prevShadow = el.style.boxShadow;
+    const prevRadius = el.style.borderRadius;
+    const prevTransition = el.style.transition;
+    let fadeTimer: number | null = null;
+    let clearTimer: number | null = null;
+    let cleaned = false;
+
+    const restore = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (fadeTimer !== null) window.clearTimeout(fadeTimer);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+      el.style.backgroundColor = prevBg;
+      el.style.boxShadow = prevShadow;
+      el.style.borderRadius = prevRadius;
+      el.style.transition = prevTransition;
+    };
+
+    activeFlashCleanupRef.current = restore;
+    el.style.transition = 'background-color 0.28s ease, box-shadow 0.28s ease';
+    el.style.backgroundColor = 'rgba(251, 191, 36, 0.34)';
+    el.style.boxShadow = '0 0 0 4px rgba(251, 191, 36, 0.25)';
+    if (!prevRadius) {
+      el.style.borderRadius = '6px';
+    }
+
+    fadeTimer = window.setTimeout(() => {
+      if (cleaned) return;
+      el.style.transition = 'background-color 0.9s ease, box-shadow 0.9s ease';
+      el.style.backgroundColor = 'rgba(251, 191, 36, 0)';
+      el.style.boxShadow = '0 0 0 0 rgba(251, 191, 36, 0)';
+    }, 1450);
+
+    clearTimer = window.setTimeout(() => {
+      restore();
+      if (activeFlashCleanupRef.current === restore) {
+        activeFlashCleanupRef.current = null;
+      }
+    }, 2400);
+  }, []);
+
+  // Helper to scroll to a quote, heading, scrollY, or percent anchor
   const scrollToAnchor = useCallback(
     (anchor: NoteAnchor, smooth = true, userInitiated = false) => {
       const scrollEl = scrollContainerRef.current;
@@ -956,27 +1109,53 @@ export function MarkdownViewer({
         }
       }, 450);
 
+      if (anchor.quote) {
+        const quoteTarget = findMarkdownQuoteElement(bodyEl, anchor.quote, anchor.headingId);
+        if (quoteTarget) {
+          quoteTarget.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+          flashAmberElement(quoteTarget);
+          const nearest = findNearestPrecedingHeading(bodyEl, quoteTarget);
+          if (nearest.headingId || anchor.headingId) {
+            setActiveHeadingId(nearest.headingId ?? anchor.headingId ?? '');
+          }
+          return;
+        }
+      }
+
       if (anchor.headingId) {
         const target = bodyEl.querySelector<HTMLElement>(
           `[data-heading-slug="${CSS.escape(anchor.headingId)}"]`
         );
         if (target) {
-          target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
-          target.classList.remove('md-heading-flash');
-          void target.offsetWidth;
-          target.classList.add('md-heading-flash');
+          target.scrollIntoView({
+            behavior: smooth ? 'smooth' : 'auto',
+            block: anchor.type === 'selection' ? 'center' : 'start'
+          });
+          if (anchor.type === 'selection' || anchor.quote) {
+            flashAmberElement(target);
+          } else {
+            target.classList.remove('md-heading-flash');
+            void target.offsetWidth;
+            target.classList.add('md-heading-flash');
+          }
           setActiveHeadingId(anchor.headingId);
           return;
         }
       }
 
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      if (typeof anchor.scrollY === 'number' && Number.isFinite(anchor.scrollY) && anchor.scrollY >= 0) {
+        const top = maxScroll > 0 ? Math.min(maxScroll, Math.round(anchor.scrollY)) : Math.round(anchor.scrollY);
+        scrollEl.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+        return;
+      }
+
       if (typeof anchor.percent === 'number' && Number.isFinite(anchor.percent)) {
-        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
         const top = Math.round((Math.min(100, Math.max(0, anchor.percent)) / 100) * maxScroll);
         scrollEl.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
       }
     },
-    []
+    [flashAmberElement]
   );
 
   // Restore saved reading position once content & Mermaid diagrams have rendered to DOM
@@ -1176,6 +1355,14 @@ export function MarkdownViewer({
       if (recalibrateTimerRef.current !== null) {
         window.clearTimeout(recalibrateTimerRef.current);
       }
+      if (selectionDebounceRef.current !== null) {
+        window.clearTimeout(selectionDebounceRef.current);
+      }
+      if (activeFlashCleanupRef.current) {
+        activeFlashCleanupRef.current();
+        activeFlashCleanupRef.current = null;
+      }
+      onSelectionDetailChangeRef.current?.(null);
     };
   }, []);
 
@@ -1230,11 +1417,101 @@ export function MarkdownViewer({
     [scrollToAnchor]
   );
 
-  // Report text selection to parent shell (for notes & AI Q&A)
-  const handleMouseUp = useCallback(() => {
-    const sel = window.getSelection()?.toString().trim() ?? '';
-    onSelectionChangeRef.current?.(sel);
-  }, []);
+  // Report rich text selection to parent shell (for floating excerpt capsule, notes & AI Q&A)
+  const reportSelection = useCallback(() => {
+    const bodyEl = contentRef.current;
+    const scrollEl = scrollContainerRef.current;
+    const sel = window.getSelection();
+    if (!bodyEl || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      if (hadSelectionRef.current) {
+        hadSelectionRef.current = false;
+        onSelectionChangeRef.current?.('');
+        onSelectionDetailChangeRef.current?.(null);
+      }
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    const inArticle =
+      bodyEl.contains(range.startContainer) || bodyEl.contains(range.endContainer);
+    if (!inArticle) {
+      if (hadSelectionRef.current) {
+        hadSelectionRef.current = false;
+        onSelectionDetailChangeRef.current?.(null);
+      }
+      return;
+    }
+
+    const text = normalizeQuoteText(sel.toString());
+    if (text.length < 2) {
+      if (hadSelectionRef.current) {
+        hadSelectionRef.current = false;
+        onSelectionChangeRef.current?.('');
+        onSelectionDetailChangeRef.current?.(null);
+      }
+      return;
+    }
+
+    let rectObj = range.getBoundingClientRect();
+    if (rectObj.width === 0 && rectObj.height === 0) {
+      const rects = range.getClientRects();
+      if (rects.length > 0) rectObj = rects[0];
+    }
+
+    const rect: ViewerSelectionRect | undefined =
+      rectObj.width > 0 || rectObj.height > 0
+        ? {
+            top: rectObj.top,
+            left: rectObj.left,
+            bottom: rectObj.bottom,
+            width: rectObj.width,
+            height: rectObj.height
+          }
+        : undefined;
+
+    const heading = findNearestPrecedingHeading(bodyEl, range.startContainer);
+    const scrollY = scrollEl ? Math.round(scrollEl.scrollTop) : undefined;
+    const maxScroll = scrollEl ? Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight) : 0;
+    const percent =
+      scrollEl && maxScroll > 0
+        ? Math.min(100, Math.max(0, Math.round((scrollEl.scrollTop / maxScroll) * 1000) / 10))
+        : scrollPercent;
+
+    hadSelectionRef.current = true;
+    onSelectionChangeRef.current?.(text);
+    onSelectionDetailChangeRef.current?.({
+      text,
+      anchor: {
+        type: 'selection',
+        quote: text.slice(0, 400),
+        headingId: heading.headingId,
+        headingText: heading.headingText,
+        scrollY,
+        percent
+      },
+      rect
+    });
+  }, [scrollPercent]);
+
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      if (selectionDebounceRef.current !== null) {
+        window.clearTimeout(selectionDebounceRef.current);
+      }
+      selectionDebounceRef.current = window.setTimeout(() => {
+        selectionDebounceRef.current = null;
+        reportSelection();
+      }, 80);
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      if (selectionDebounceRef.current !== null) {
+        window.clearTimeout(selectionDebounceRef.current);
+        selectionDebounceRef.current = null;
+      }
+    };
+  }, [reportSelection]);
 
   // Register Markdown inline controls (TOC toggle + reading percent) into ReaderToolbar
   useEffect(() => {
@@ -1351,8 +1628,10 @@ export function MarkdownViewer({
             <article
               ref={contentRef}
               onClick={handleContentClick}
-              onMouseUp={handleMouseUp}
-              className="md-prose mx-auto max-w-3xl rounded-xl border border-slate-200/80 bg-white px-7 py-8 shadow-xs sm:px-10 sm:py-10"
+              onMouseUp={reportSelection}
+              onKeyUp={reportSelection}
+              tabIndex={-1}
+              className="md-prose mx-auto max-w-3xl rounded-xl border border-slate-200/80 bg-white px-7 py-8 shadow-xs focus:outline-none sm:px-10 sm:py-10"
               dangerouslySetInnerHTML={{ __html: html }}
             />
           )}

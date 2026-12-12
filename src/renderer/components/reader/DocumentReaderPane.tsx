@@ -1,10 +1,12 @@
-import { type JSX, useCallback, useEffect, useRef, useState } from 'react';
+import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookmarkPlus,
   CheckCircle2,
   FileWarning,
   FolderSearch,
   Loader2,
+  MessageSquarePlus,
   Minimize2,
   PanelRight,
   RefreshCw,
@@ -27,10 +29,11 @@ import { ImageViewer } from '@renderer/viewers/ImageViewer';
 import type {
   ViewerFocusRequest,
   ViewerProgressUpdate,
+  ViewerSelectionDetail,
   ViewerToolbarSlots
 } from '@renderer/viewers/types';
 import { ReaderToolbar, type DrawerTab } from './ReaderToolbar';
-import { ReaderSideDrawer } from './ReaderSideDrawer';
+import { ReaderSideDrawer, type PendingAnnotateDraft } from './ReaderSideDrawer';
 
 export interface DocumentReaderPaneProps {
   doc: DocumentRecord;
@@ -53,6 +56,20 @@ function defaultProgressTypeForFile(fileType: DocumentFileType): ProgressType {
   return 'scroll_percent';
 }
 
+function buildQuickExcerptTitle(detail: NonNullable<ViewerSelectionDetail>): string {
+  const clean = detail.text.replace(/\s+/g, ' ').trim();
+  if (clean.length > 0) {
+    const firstClause = clean.split(/[。！？!?；;\n]/)[0]?.trim() || clean;
+    return firstClause.length > 32 ? `${firstClause.slice(0, 32)}…` : firstClause;
+  }
+  const { anchor } = detail;
+  if (typeof anchor.page === 'number') return `第 ${anchor.page} 页摘录`;
+  if (anchor.headingText) return `§ ${anchor.headingText}`;
+  if (typeof anchor.line === 'number') return `第 ${anchor.line} 行摘录`;
+  if (typeof anchor.percent === 'number') return `${Math.round(anchor.percent)}% 处摘录`;
+  return '文档摘录';
+}
+
 export function DocumentReaderPane({
   doc,
   allDocuments,
@@ -72,6 +89,16 @@ export function DocumentReaderPane({
   const [activeDrawerTab, setActiveDrawerTab] = useState<DrawerTab | null>(null);
   const [liveProgress, setLiveProgress] = useState<ReadingProgress>(doc.progress);
   const [selectedText, setSelectedText] = useState<string>('');
+  const [selectionDetail, setSelectionDetail] = useState<ViewerSelectionDetail>(null);
+  const [notesCount, setNotesCount] = useState<number>(0);
+  const [notesRefreshTick, setNotesRefreshTick] = useState<number>(0);
+  const [pendingAnnotateDraft, setPendingAnnotateDraft] = useState<PendingAnnotateDraft | null>(
+    null
+  );
+  const [quickSavingNote, setQuickSavingNote] = useState<boolean>(false);
+  const [noteToast, setNoteToast] = useState<{ message: string; canOpenNotes?: boolean } | null>(
+    null
+  );
   const [focusRequest, setFocusRequest] = useState<ViewerFocusRequest | null>(() =>
     initialFocusAnchor ? { anchor: initialFocusAnchor, nonce: 1 } : null
   );
@@ -83,6 +110,9 @@ export function DocumentReaderPane({
   // Floating focus-mode hover capsule visibility
   const [focusCapsuleVisible, setFocusCapsuleVisible] = useState<boolean>(false);
   const capsuleHideTimerRef = useRef<number | null>(null);
+  const noteToastTimerRef = useRef<number | null>(null);
+  const draftNonceRef = useRef<number>(0);
+  const viewerWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Near-completion non-blocking prompt state
   const [showCompletePrompt, setShowCompletePrompt] = useState<boolean>(false);
@@ -137,9 +167,44 @@ export function DocumentReaderPane({
     latestProgressRef.current = doc.progress;
     latestProgressTypeRef.current = doc.progressType ?? defaultProgressTypeForFile(doc.fileType);
     setSelectedText('');
+    setSelectionDetail(null);
+    setPendingAnnotateDraft(null);
+    setNoteToast(null);
     setShowCompletePrompt(false);
     setCompletePromptDismissed(false);
   }, [doc.id]);
+
+  // Fetch initial notes count for the active document so the toolbar badge stays accurate
+  useEffect(() => {
+    let cancelled = false;
+    api.notes
+      .list(doc.id)
+      .then((list) => {
+        if (!cancelled) {
+          setNotesCount(list.length);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNotesCount(0);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc.id]);
+
+  // Dismiss floating selection capsule on Escape
+  useEffect(() => {
+    if (!selectionDetail) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectionDetail(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectionDetail]);
 
   // Collapse drawer cleanly when entering focus mode (still allows re-opening inside focus mode)
   useEffect(() => {
@@ -165,11 +230,14 @@ export function DocumentReaderPane({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isControlledFocus, internalFocusMode]);
 
-  // Cleanup focus capsule timer on unmount
+  // Cleanup focus capsule & toast timers on unmount
   useEffect(() => {
     return () => {
       if (capsuleHideTimerRef.current !== null) {
         window.clearTimeout(capsuleHideTimerRef.current);
+      }
+      if (noteToastTimerRef.current !== null) {
+        window.clearTimeout(noteToastTimerRef.current);
       }
     };
   }, []);
@@ -366,6 +434,109 @@ export function DocumentReaderPane({
     setFocusRequest({ anchor, nonce: focusNonceRef.current });
   }, []);
 
+  const handleSelectionDetailChange = useCallback((detail: ViewerSelectionDetail) => {
+    setSelectionDetail(detail);
+    if (detail?.text) {
+      setSelectedText(detail.text);
+    } else if (detail === null) {
+      setSelectedText('');
+    }
+  }, []);
+
+  const showNoteToast = useCallback((message: string, canOpenNotes = true) => {
+    if (noteToastTimerRef.current !== null) {
+      window.clearTimeout(noteToastTimerRef.current);
+    }
+    setNoteToast({ message, canOpenNotes });
+    noteToastTimerRef.current = window.setTimeout(() => {
+      noteToastTimerRef.current = null;
+      setNoteToast(null);
+    }, 2500);
+  }, []);
+
+  const handleQuickAddExcerpt = useCallback(async () => {
+    if (!selectionDetail || selectionDetail.text.trim().length < 2 || quickSavingNote) return;
+    const cleanText = selectionDetail.text.trim();
+    const anchor: NoteAnchor = {
+      ...selectionDetail.anchor,
+      type: 'selection',
+      quote: cleanText.slice(0, 400)
+    };
+    setQuickSavingNote(true);
+    try {
+      await api.notes.create({
+        documentId: currentDocRef.current.id,
+        title: buildQuickExcerptTitle(selectionDetail),
+        content: cleanText,
+        anchor
+      });
+      setSelectionDetail(null);
+      setSelectedText('');
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // ignore
+      }
+      setNotesRefreshTick((t) => t + 1);
+      setNotesCount((c) => c + 1);
+      showNoteToast('已加入笔记摘要', true);
+    } catch {
+      showNoteToast('保存笔记摘要失败', false);
+    } finally {
+      setQuickSavingNote(false);
+    }
+  }, [selectionDetail, quickSavingNote, showNoteToast]);
+
+  const handleAnnotateSelection = useCallback(() => {
+    if (!selectionDetail || selectionDetail.text.trim().length < 2) return;
+    draftNonceRef.current += 1;
+    setPendingAnnotateDraft({
+      detail: selectionDetail,
+      nonce: draftNonceRef.current
+    });
+    setSelectionDetail(null);
+    handleSelectDrawerTab('notes');
+  }, [selectionDetail, handleSelectDrawerTab]);
+
+  // Compute clamped floating capsule coordinates inside viewerWrapRef
+  const selectionCapsuleStyle = useMemo(() => {
+    if (!selectionDetail || selectionDetail.text.trim().length < 2) return null;
+    const wrapEl = viewerWrapRef.current;
+    if (!wrapEl || !selectionDetail.rect) {
+      return {
+        left: '50%',
+        bottom: 20,
+        transform: 'translateX(-50%)'
+      } as const;
+    }
+    const wrapRect = wrapEl.getBoundingClientRect();
+    const capsuleWidth = 248;
+    const capsuleHeight = 36;
+    const pad = 12;
+
+    const selCenterX =
+      selectionDetail.rect.left - wrapRect.left + selectionDetail.rect.width / 2;
+    const rawLeft = selCenterX - capsuleWidth / 2;
+    const clampedLeft = Math.max(
+      pad,
+      Math.min(Math.max(pad, wrapRect.width - capsuleWidth - pad), rawLeft)
+    );
+
+    const selTopRel = selectionDetail.rect.top - wrapRect.top;
+    const selBottomRel = selectionDetail.rect.bottom - wrapRect.top;
+    const preferredTop =
+      selTopRel >= capsuleHeight + 16 ? selTopRel - capsuleHeight - 10 : selBottomRel + 10;
+    const clampedTop = Math.max(
+      10,
+      Math.min(Math.max(10, wrapRect.height - capsuleHeight - 12), preferredTop)
+    );
+
+    return {
+      left: Math.round(clampedLeft),
+      top: Math.round(clampedTop)
+    } as const;
+  }, [selectionDetail]);
+
   const handleToolbarSlotsChange = useCallback(
     (slots: ViewerToolbarSlots | null) => {
       const docId = currentDoc.id;
@@ -525,6 +696,7 @@ export function DocumentReaderPane({
       isSplitView,
       onProgressChange: handleProgressChange,
       onSelectionChange: setSelectedText,
+      onSelectionDetailChange: handleSelectionDetailChange,
       onReadError: handleReadError,
       onToolbarSlotsChange: handleToolbarSlotsChange
     };
@@ -554,6 +726,7 @@ export function DocumentReaderPane({
           isSplitView={isSplitView}
           focusMode={effectiveFocusMode}
           activeDrawerTab={activeDrawerTab}
+          notesCount={notesCount}
           viewerSlots={activeViewerSlots}
           onToggleFocusMode={handleToggleFocusMode}
           onToggleDrawer={handleToggleDrawer}
@@ -598,8 +771,68 @@ export function DocumentReaderPane({
 
       {/* Main Content Area + Collapsible Side Drawer */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative min-w-0 flex-1 overflow-hidden">
+        <div ref={viewerWrapRef} className="relative min-w-0 flex-1 overflow-hidden">
           {renderViewer()}
+
+          {/* Floating Selection Excerpt Action Capsule */}
+          {selectionDetail &&
+            selectionDetail.text.trim().length >= 2 &&
+            currentDoc.linkStatus !== 'missing' &&
+            selectionCapsuleStyle && (
+              <div
+                style={selectionCapsuleStyle}
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute z-30 flex items-center gap-1 rounded-full border border-slate-200/95 bg-white/95 p-1 text-xs shadow-lg ring-1 ring-slate-900/5 backdrop-blur-md"
+              >
+                <button
+                  type="button"
+                  disabled={quickSavingNote}
+                  onClick={() => void handleQuickAddExcerpt()}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-2.5 py-1 text-[11px] font-medium text-white shadow-2xs transition hover:bg-amber-600 disabled:opacity-55"
+                  title="一键摘录所选段落并记录精确位置"
+                >
+                  {quickSavingNote ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <BookmarkPlus className="h-3 w-3" />
+                  )}
+                  <span>加入笔记摘要</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={quickSavingNote}
+                  onClick={handleAnnotateSelection}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-55"
+                  title="打开笔记抽屉，为该摘录写批注"
+                >
+                  <MessageSquarePlus className="h-3 w-3 text-indigo-600" />
+                  <span>摘录并写批注</span>
+                </button>
+              </div>
+            )}
+
+          {/* Non-blocking Quick-Save Toast */}
+          {noteToast && (
+            <div className="absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-200 bg-slate-900/95 px-3.5 py-1.5 text-xs text-white shadow-lg backdrop-blur-xs">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>{noteToast.message}</span>
+              {noteToast.canOpenNotes && (
+                <>
+                  <span className="text-slate-500">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNoteToast(null);
+                      handleSelectDrawerTab('notes');
+                    }}
+                    className="font-medium text-amber-300 underline-offset-2 transition hover:text-amber-200 hover:underline"
+                  >
+                    查看
+                  </button>
+                </>
+              )}
+            </div>
+          )}
 
           {/* True Focus Mode: 10px Top-Center Hover Trigger Strip + Minimal Translucent Handle + Floating Action Capsule */}
           {effectiveFocusMode && (
@@ -690,6 +923,11 @@ export function DocumentReaderPane({
                 >
                   <PanelRight className="h-3 w-3" />
                   <span>知识抽屉</span>
+                  {notesCount > 0 && (
+                    <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold leading-tight text-white tabular-nums">
+                      {notesCount > 99 ? '99+' : notesCount}
+                    </span>
+                  )}
                 </button>
               </div>
             </div>
@@ -731,9 +969,17 @@ export function DocumentReaderPane({
             activeTab={activeDrawerTab}
             currentProgress={liveProgress}
             selectedText={selectedText}
+            selectionDetail={selectionDetail}
+            pendingAnnotateDraft={pendingAnnotateDraft}
+            notesRefreshTick={notesRefreshTick}
             onSelectTab={handleSelectDrawerTab}
             onClose={() => setActiveDrawerTab(null)}
-            onClearSelectedText={() => setSelectedText('')}
+            onClearSelectedText={() => {
+              setSelectedText('');
+              setSelectionDetail(null);
+            }}
+            onClearAnnotateDraft={() => setPendingAnnotateDraft(null)}
+            onNotesCountChange={setNotesCount}
             onJumpToAnchor={handleJumpToAnchor}
             onDocumentUpdated={handleDocUpdated}
             onOpenDocument={onOpenDocument}

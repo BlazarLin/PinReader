@@ -873,11 +873,19 @@ describe('Main Process Backend Services & Protocol', () => {
     expect(scriptIdx).toBeGreaterThan(0);
     expect(scriptIdx).toBeLessThan(bodyCloseIdx);
 
-    // Extracted inline JS must be syntactically valid JavaScript
+    // Extracted inline JS must be syntactically valid JavaScript and include selection + jump-quote bridge handlers
     const scriptTag = buildHtmlBridgeScript(doc.id);
     const jsBodyMatch = /<script[^>]*>([\s\S]*?)<\/script>/.exec(scriptTag);
     expect(jsBodyMatch).not.toBeNull();
-    expect(() => new Function(jsBodyMatch![1])).not.toThrow();
+    const jsBody = jsBodyMatch![1];
+    expect(() => new Function(jsBody)).not.toThrow();
+    expect(jsBody).toContain("type:'selection'");
+    expect(jsBody).toContain('selectionchange');
+    expect(jsBody).toContain('getBoundingClientRect');
+    expect(jsBody).toContain("d.type==='jump-quote'");
+    expect(jsBody).toContain('findElementByQuote');
+    expect(jsBody).toContain("block:'center'");
+    expect(jsBody).toContain('flashElement');
 
     // Idempotent injection + fallback when </body> is absent
     const doubleInjected = injectHtmlBridgeScript(Buffer.from(decoded, 'utf8'), doc.id);

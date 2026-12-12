@@ -129,6 +129,7 @@ export interface NoteAnchor {
   headingId?: string;
   headingText?: string;
   percent?: number;
+  scrollY?: number;
   line?: number;
   quote?: string;
 }

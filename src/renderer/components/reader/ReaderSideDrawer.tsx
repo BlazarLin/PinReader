@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -6,6 +6,7 @@ import {
   Camera,
   Check,
   Clock,
+  CornerDownRight,
   Edit3,
   FileDiff,
   GitCompareArrows,
@@ -36,7 +37,13 @@ import type {
   ReadingProgress
 } from '@shared/types';
 import { api } from '@renderer/lib/api';
+import type { ViewerSelectionDetail } from '@renderer/viewers/types';
 import type { DrawerTab } from './ReaderToolbar';
+
+export interface PendingAnnotateDraft {
+  detail: NonNullable<ViewerSelectionDetail>;
+  nonce: number;
+}
 
 export interface ReaderSideDrawerProps {
   doc: DocumentRecord;
@@ -44,9 +51,14 @@ export interface ReaderSideDrawerProps {
   activeTab: DrawerTab;
   currentProgress: ReadingProgress;
   selectedText: string;
+  selectionDetail?: ViewerSelectionDetail;
+  pendingAnnotateDraft?: PendingAnnotateDraft | null;
+  notesRefreshTick?: number;
   onSelectTab: (tab: DrawerTab) => void;
   onClose: () => void;
   onClearSelectedText?: () => void;
+  onClearAnnotateDraft?: () => void;
+  onNotesCountChange?: (count: number) => void;
   onJumpToAnchor: (anchor: NoteAnchor) => void;
   onDocumentUpdated?: (doc: DocumentRecord) => void;
   onOpenDocument?: (docId: string) => void;
@@ -97,13 +109,22 @@ function formatBytes(bytes: number): string {
 
 function formatAnchorBadge(anchor: NoteAnchor | null | undefined): string {
   if (!anchor) return '';
-  if (typeof anchor.page === 'number') return `P.${anchor.page}`;
+  if (typeof anchor.page === 'number') return `第 ${anchor.page} 页`;
   if (anchor.headingText) return `§ ${anchor.headingText}`;
   if (anchor.headingId) return `§ ${anchor.headingId}`;
-  if (typeof anchor.line === 'number') return `行 ${anchor.line}`;
+  if (typeof anchor.line === 'number') return `第 ${anchor.line} 行`;
   if (typeof anchor.percent === 'number') return `${Math.round(anchor.percent)}%`;
   if (anchor.quote) return '选区摘录';
   return '文档锚点';
+}
+
+function buildAutoNoteTitle(quote: string, anchor: NoteAnchor | null): string {
+  const clean = quote.replace(/\s+/g, ' ').trim();
+  if (clean.length > 0) {
+    const firstSentence = clean.split(/[。！？!?；;\n]/)[0]?.trim() || clean;
+    return firstSentence.length > 32 ? `${firstSentence.slice(0, 32)}…` : firstSentence;
+  }
+  return formatAnchorBadge(anchor) || '摘录笔记';
 }
 
 function isBitmapImageDoc(doc: DocumentRecord): boolean {
@@ -166,9 +187,14 @@ export function ReaderSideDrawer({
   activeTab,
   currentProgress,
   selectedText,
+  selectionDetail,
+  pendingAnnotateDraft,
+  notesRefreshTick = 0,
   onSelectTab,
   onClose,
   onClearSelectedText,
+  onClearAnnotateDraft,
+  onNotesCountChange,
   onJumpToAnchor,
   onDocumentUpdated,
   onOpenDocument
@@ -187,6 +213,14 @@ export function ReaderSideDrawer({
   const [creatingNote, setCreatingNote] = useState<boolean>(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteContent, setEditingNoteContent] = useState<string>('');
+  const [draftSelection, setDraftSelection] = useState<NonNullable<ViewerSelectionDetail> | null>(
+    () => pendingAnnotateDraft?.detail ?? null
+  );
+
+  const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const consumedDraftNonceRef = useRef<number>(pendingAnnotateDraft?.nonce ?? 0);
+  const onNotesCountChangeRef = useRef(onNotesCountChange);
+  onNotesCountChangeRef.current = onNotesCountChange;
 
   // ---------------- Tab 2: Document Links ----------------
   const [links, setLinks] = useState<DocumentLink[]>([]);
@@ -240,14 +274,33 @@ export function ReaderSideDrawer({
     setQaHistory([]);
     setQaError(null);
     setEditingNoteId(null);
+    setDraftSelection(null);
   }, [doc.id]);
 
-  // Load Notes when notes tab is open
+  // Apply incoming "摘录并写批注" draft and focus the annotation textarea immediately
+  useEffect(() => {
+    if (!pendingAnnotateDraft) return;
+    if (pendingAnnotateDraft.nonce !== consumedDraftNonceRef.current || !draftSelection) {
+      consumedDraftNonceRef.current = pendingAnnotateDraft.nonce;
+      setDraftSelection(pendingAnnotateDraft.detail);
+      setBindAnchor(true);
+      setIncludeQuote(true);
+    }
+    if (activeTab === 'notes') {
+      const raf = window.requestAnimationFrame(() => {
+        noteTextareaRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [pendingAnnotateDraft, activeTab, draftSelection]);
+
+  // Load Notes when notes tab is open or refreshed externally
   const loadNotes = useCallback(async () => {
     setNotesLoading(true);
     try {
       const list = await api.notes.list(doc.id);
       setNotes(list);
+      onNotesCountChangeRef.current?.(list.length);
     } finally {
       setNotesLoading(false);
     }
@@ -257,7 +310,7 @@ export function ReaderSideDrawer({
     if (activeTab === 'notes') {
       void loadNotes();
     }
-  }, [activeTab, loadNotes]);
+  }, [activeTab, notesRefreshTick, loadNotes]);
 
   // Load Links & candidate documents when links tab is open
   const loadLinks = useCallback(async () => {
@@ -326,10 +379,19 @@ export function ReaderSideDrawer({
   }, [activeTab, loadAiSettings]);
 
   // ---------------- Handlers: Notes ----------------
-  const liveAnchor = useMemo(
-    () => buildCurrentAnchor(doc, currentProgress, includeQuote ? selectedText : undefined),
-    [doc, currentProgress, includeQuote, selectedText]
-  );
+  const activeSelection = draftSelection ?? selectionDetail ?? null;
+  const activeQuoteText = (activeSelection?.text ?? selectedText).trim();
+
+  const liveAnchor = useMemo(() => {
+    if (includeQuote && activeSelection) {
+      return {
+        ...activeSelection.anchor,
+        type: 'selection' as const,
+        quote: activeSelection.text.trim().slice(0, 400)
+      };
+    }
+    return buildCurrentAnchor(doc, currentProgress, includeQuote ? activeQuoteText : undefined);
+  }, [doc, currentProgress, includeQuote, activeSelection, activeQuoteText]);
 
   const handleSaveSummary = async () => {
     setSavingSummary(true);
@@ -345,24 +407,43 @@ export function ReaderSideDrawer({
     }
   };
 
-  const handleCreateNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const body = noteContent.trim();
-    if (!body) return;
+  const submitCreateNote = async () => {
+    const trimmedComment = noteContent.trim();
+    const attachedQuote = includeQuote && activeQuoteText ? activeQuoteText : '';
+    const finalContent = trimmedComment || attachedQuote;
+    if (!finalContent || creatingNote) return;
+
+    const finalAnchor = bindAnchor ? liveAnchor : null;
+    const finalTitle =
+      noteTitle.trim() ||
+      (attachedQuote ? buildAutoNoteTitle(attachedQuote, finalAnchor) : undefined);
+
     setCreatingNote(true);
     try {
       const created = await api.notes.create({
         documentId: doc.id,
-        title: noteTitle.trim() || undefined,
-        content: body,
-        anchor: bindAnchor ? liveAnchor : null
+        title: finalTitle,
+        content: finalContent,
+        anchor: finalAnchor
       });
-      setNotes((prev) => [created, ...prev]);
+      setNotes((prev) => {
+        const next = [created, ...prev];
+        onNotesCountChangeRef.current?.(next.length);
+        return next;
+      });
       setNoteTitle('');
       setNoteContent('');
+      setDraftSelection(null);
+      onClearAnnotateDraft?.();
+      onClearSelectedText?.();
     } finally {
       setCreatingNote(false);
     }
+  };
+
+  const handleCreateNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitCreateNote();
   };
 
   const handleSaveNoteEdit = async (noteId: string) => {
@@ -378,7 +459,11 @@ export function ReaderSideDrawer({
   const handleDeleteNote = async (noteId: string) => {
     const res = await api.notes.delete(noteId);
     if (res.ok) {
-      setNotes((prev) => prev.filter((n) => n.id !== noteId));
+      setNotes((prev) => {
+        const next = prev.filter((n) => n.id !== noteId);
+        onNotesCountChangeRef.current?.(next.length);
+        return next;
+      });
     }
   };
 
@@ -686,30 +771,35 @@ export function ReaderSideDrawer({
                 </div>
               )}
 
-              {selectedText && (
-                <div className="mb-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2 text-[11px] text-amber-900">
+              {activeQuoteText && (
+                <div className="mb-2 rounded-lg border border-amber-200/90 bg-amber-50/70 p-2 text-[11px] text-amber-950">
                   <div className="mb-1 flex items-center justify-between">
-                    <label className="inline-flex cursor-pointer items-center gap-1 font-medium">
+                    <label className="inline-flex cursor-pointer items-center gap-1 font-medium text-amber-900">
                       <input
                         type="checkbox"
                         checked={includeQuote}
                         onChange={(e) => setIncludeQuote(e.target.checked)}
                         className="rounded border-amber-300 text-amber-600"
                       />
-                      <Quote className="h-3 w-3" />
-                      <span>附带已选原文</span>
+                      <Quote className="h-3 w-3 text-amber-600" />
+                      <span>已选原文摘录</span>
                     </label>
-                    {onClearSelectedText && (
-                      <button
-                        type="button"
-                        onClick={onClearSelectedText}
-                        className="text-amber-600 hover:text-amber-800"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftSelection(null);
+                        onClearAnnotateDraft?.();
+                        onClearSelectedText?.();
+                      }}
+                      className="rounded p-0.5 text-amber-600 transition hover:bg-amber-100 hover:text-amber-800"
+                      title="清除已选摘录"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
                   </div>
-                  <p className="line-clamp-2 text-amber-800/90">“{selectedText}”</p>
+                  <p className="line-clamp-3 border-l-2 border-amber-400 pl-2 leading-relaxed text-amber-900/90">
+                    “{activeQuoteText}”
+                  </p>
                 </div>
               )}
 
@@ -718,19 +808,39 @@ export function ReaderSideDrawer({
                   type="text"
                   value={noteTitle}
                   onChange={(e) => setNoteTitle(e.target.value)}
-                  placeholder="笔记标题（可选）"
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void submitCreateNote();
+                    }
+                  }}
+                  placeholder="笔记标题（可选，留空自动提取摘录首句）"
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
                 />
                 <textarea
+                  ref={noteTextareaRef}
                   rows={3}
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
-                  placeholder="记录思考、关键参数或待跟进事项..."
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void submitCreateNote();
+                    }
+                  }}
+                  placeholder={
+                    activeQuoteText && includeQuote
+                      ? '输入批注或思考（可选，Ctrl+Enter 快速保存）...'
+                      : '记录思考、关键参数或待跟进事项（Ctrl+Enter 快速保存）...'
+                  }
                   className="w-full resize-none rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
                 />
                 <button
                   type="submit"
-                  disabled={creatingNote || !noteContent.trim()}
+                  disabled={
+                    creatingNote ||
+                    (!noteContent.trim() && !(includeQuote && activeQuoteText.length > 0))
+                  }
                   className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {creatingNote ? (
@@ -752,23 +862,38 @@ export function ReaderSideDrawer({
 
               {notes.length === 0 && !notesLoading ? (
                 <div className="rounded-xl border border-dashed border-slate-200 py-6 text-center text-xs text-slate-400">
-                  暂无阅读笔记，阅读时随时记录并自动锚定位置
+                  暂无阅读笔记，在正文中划选文字即可一键加入笔记摘要
                 </div>
               ) : (
                 notes.map((note) => {
                   const isEditing = editingNoteId === note.id;
+                  const quoteText = note.anchor?.quote?.trim() ?? '';
+                  const hasSeparateAnnotation =
+                    !quoteText ||
+                    note.content.replace(/\s+/g, ' ').trim() !==
+                      quoteText.replace(/\s+/g, ' ').trim();
                   return (
                     <div
                       key={note.id}
-                      className="group rounded-xl border border-slate-200/90 bg-white p-3 transition hover:border-indigo-200 hover:shadow-2xs"
+                      onClick={() => {
+                        if (!isEditing && note.anchor) {
+                          onJumpToAnchor(note.anchor);
+                        }
+                      }}
+                      className={`group rounded-xl border border-slate-200/90 bg-white p-3 transition hover:border-amber-300/90 hover:shadow-xs ${
+                        !isEditing && note.anchor ? 'cursor-pointer' : ''
+                      }`}
                     >
                       <div className="mb-1.5 flex items-center justify-between gap-1">
                         {note.anchor ? (
                           <button
                             type="button"
-                            onClick={() => onJumpToAnchor(note.anchor!)}
-                            className="inline-flex max-w-[190px] items-center gap-1 truncate rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100"
-                            title="点击跳转到原文对应位置"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onJumpToAnchor(note.anchor!);
+                            }}
+                            className="inline-flex max-w-[168px] items-center gap-1 truncate rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100"
+                            title="点击跳转到原文对应段落并高亮"
                           >
                             <Bookmark className="h-3 w-3 shrink-0" />
                             <span className="truncate">{formatAnchorBadge(note.anchor)}</span>
@@ -777,10 +902,24 @@ export function ReaderSideDrawer({
                           <span className="text-[11px] text-slate-400">文档笔记</span>
                         )}
 
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] text-slate-400">
+                        <div
+                          className="flex shrink-0 items-center gap-0.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="mr-0.5 text-[10px] text-slate-400">
                             {formatDateTime(note.updatedAt)}
                           </span>
+                          {note.anchor && (
+                            <button
+                              type="button"
+                              onClick={() => onJumpToAnchor(note.anchor!)}
+                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-700 opacity-80 transition hover:bg-amber-50 hover:opacity-100 group-hover:opacity-100"
+                              title="跳转到原文段落并高亮"
+                            >
+                              <CornerDownRight className="h-3 w-3" />
+                              <span>跳转原文</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -788,7 +927,7 @@ export function ReaderSideDrawer({
                               setEditingNoteContent(note.content);
                             }}
                             className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100"
-                            title="编辑"
+                            title="编辑批注"
                           >
                             <Edit3 className="h-3 w-3" />
                           </button>
@@ -804,24 +943,32 @@ export function ReaderSideDrawer({
                       </div>
 
                       {note.title && (
-                        <div className="mb-1 text-xs font-semibold text-slate-800">{note.title}</div>
+                        <div className="mb-1.5 text-xs font-semibold text-slate-800">
+                          {note.title}
+                        </div>
                       )}
 
-                      {note.anchor?.quote && (
-                        <blockquote
-                          onClick={() => note.anchor && onJumpToAnchor(note.anchor)}
-                          className="mb-1.5 cursor-pointer border-l-2 border-amber-300 bg-amber-50/50 py-1 pl-2 text-[11px] text-slate-600 hover:bg-amber-50"
-                        >
-                          {note.anchor.quote}
+                      {quoteText && (
+                        <blockquote className="mb-1.5 rounded-r-md border-l-[3px] border-amber-400 bg-amber-50/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-700 transition group-hover:bg-amber-50">
+                          {quoteText}
                         </blockquote>
                       )}
 
                       {isEditing ? (
-                        <div className="space-y-1.5">
+                        <div
+                          className="space-y-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <textarea
                             rows={3}
                             value={editingNoteContent}
                             onChange={(e) => setEditingNoteContent(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveNoteEdit(note.id);
+                              }
+                            }}
                             className="w-full rounded-md border border-indigo-300 p-1.5 text-xs text-slate-800 focus:outline-none"
                           />
                           <div className="flex justify-end gap-1.5">
@@ -841,16 +988,11 @@ export function ReaderSideDrawer({
                             </button>
                           </div>
                         </div>
-                      ) : (
-                        <p
-                          onClick={() => note.anchor && onJumpToAnchor(note.anchor)}
-                          className={`whitespace-pre-wrap text-xs leading-relaxed text-slate-700 ${
-                            note.anchor ? 'cursor-pointer' : ''
-                          }`}
-                        >
+                      ) : hasSeparateAnnotation ? (
+                        <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700">
                           {note.content}
                         </p>
-                      )}
+                      ) : null}
                     </div>
                   );
                 })

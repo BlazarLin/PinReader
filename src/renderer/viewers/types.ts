@@ -25,6 +25,20 @@ export interface ViewerToolbarSlots {
   extraMenuContent?: (ctx: ViewerToolbarMenuContext) => ReactNode;
 }
 
+export interface ViewerSelectionRect {
+  top: number;
+  left: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export type ViewerSelectionDetail = {
+  text: string;
+  anchor: NoteAnchor;
+  rect?: ViewerSelectionRect;
+} | null;
+
 export interface ViewerCommonProps {
   doc: DocumentRecord;
   /** Increment to force re-reading the document content from disk. */
@@ -37,6 +51,8 @@ export interface ViewerCommonProps {
   onProgressChange?: (update: ViewerProgressUpdate) => void;
   /** Called when the user selects text inside the viewer (useful for notes & AI Q&A). */
   onSelectionChange?: (selectedText: string) => void;
+  /** Called with rich selection metadata (anchor + viewport rect) for floating excerpt actions. */
+  onSelectionDetailChange?: (detail: ViewerSelectionDetail) => void;
   /** Called when the viewer encounters a read/render error (e.g. missing file on disk). */
   onReadError?: (message: string) => void;
   /** Registers viewer-specific inline controls and overflow menu extensions into ReaderToolbar. */
