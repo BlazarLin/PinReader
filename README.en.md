@@ -9,6 +9,30 @@
 
 ---
 
+## Screenshots
+
+### 1. Home Dashboard (Currently Reading / To-Read Queue / Multi-Format Filter)
+Clear overview of **Currently Reading** progress cards, the **To-Read Queue**, top-bar quick format filters (`MD / HTML / PDF / TXT / Images`), and the sidebar **All Notes** counter.
+
+![PinReader Home Dashboard](./docs/screenshots/01-dashboard.png)
+
+### 2. Ultra-Slim 70px Reader Layout + Notes Drawer & Paragraph Highlight Jump
+Automatically collapses the sidebar in reading view with a compact single-row toolbar, local SVG/image rendering, and syntax highlighting. Clicking **Jump to Source** in the notes drawer scrolls to and highlights the anchored paragraph.
+
+![PinReader Reader View with Notes Drawer and Paragraph Highlight](./docs/screenshots/02-reader-notes.png)
+
+### 3. Side-by-Side Split View (PDF + HTML Report)
+Compare any two local documents side by side (e.g., a specification PDF alongside a wide-table HTML benchmark report) with draggable divider resizing, 50/50 reset, and pane swap.
+
+![PinReader Side-by-Side Split View](./docs/screenshots/03-split-view.png)
+
+### 4. Cross-Document All Notes Manager
+Centralized management view for all reading notes and text excerpts across your entire library, with real-time search, document/category filtering, inline CRUD, and one-click **Jump to Source**.
+
+![PinReader Cross-Document All Notes Manager](./docs/screenshots/04-notes-manager.png)
+
+---
+
 ## Key Features
 
 - **Drag & Drop Ingestion (Defaults to "To Read")**: Drop `.md`, `.html`, `.pdf`, `.txt`, or image files — or entire folders — straight from Windows Explorer. Files are linked in place by default and queued as **To Read**, with optional **Managed Storage** when you want PinReader to copy and safeguard a standalone file.
