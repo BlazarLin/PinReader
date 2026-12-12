@@ -116,7 +116,7 @@ export function DashboardPage() {
   if (loading && documents.length === 0) {
     return (
       <div className="flex h-full items-center justify-center bg-[#f8fafc] text-sm text-slate-500">
-        正在加载本地文档工作台...
+        正在加载 PinReader 文档工作台...
       </div>
     );
   }
@@ -246,7 +246,7 @@ export function DashboardPage() {
             <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
               <Sparkles className="h-7 w-7" />
             </div>
-            <h2 className="text-lg font-semibold text-slate-900">欢迎使用 DocWorkbench 文档工作台</h2>
+            <h2 className="text-lg font-semibold text-slate-900">欢迎使用 PinReader 文档工作台</h2>
             <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-500">
               将散落在磁盘各处的 MD / HTML / PDF / TXT 文档与图片（PNG/BMP/SVG/JPG 等）直接拖入窗口，
               随时清晰区分「正在阅读」与「待读队列」，自动保存断点进度。
