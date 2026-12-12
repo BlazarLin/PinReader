@@ -1,11 +1,11 @@
-# DocWorkbench 系统架构与模块边界
+# PinReader 系统架构与模块边界
 
 ## 1. 技术栈选型
 
 - **桌面壳与构建**：Electron + `electron-vite` + TypeScript
 - **前端界面**：React + Tailwind CSS + Zustand + Lucide Icons
 - **多格式渲染**：`markdown-it` + `highlight.js` + `mermaid` + `pdfjs-dist` + `diff`
-- **本地存储与检索**：SQLite + FTS5 全文检索（开发版与打包安装版统一默认存放于 `%APPDATA%\doc-workbench\workbench.db`，可通过 `--user-data-dir` 命令行参数覆盖；换电脑迁移时仅需复制 `workbench.db` 与可选的 `managed-docs/` 目录）
+- **本地存储与检索**：SQLite + FTS5 全文检索（开发版与打包安装版统一默认沿用 `%APPDATA%\doc-workbench\workbench.db` 以保留历史用户数据零迁移兼容，可通过 `--user-data-dir` 命令行参数覆盖；换电脑迁移时仅需复制 `workbench.db` 与可选的 `managed-docs/` 目录）
 - **文件监听**：`chokidar`
 - **单元测试**：Vitest
 
