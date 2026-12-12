@@ -37,6 +37,7 @@ import type {
   ReadingProgress
 } from '@shared/types';
 import { api } from '@renderer/lib/api';
+import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
 import type { ViewerSelectionDetail } from '@renderer/viewers/types';
 import type { DrawerTab } from './ReaderToolbar';
 
@@ -199,6 +200,7 @@ export function ReaderSideDrawer({
   onDocumentUpdated,
   onOpenDocument
 }: ReaderSideDrawerProps) {
+  const bumpNotesRevision = useWorkbenchStore((s) => s.bumpNotesRevision);
   // ---------------- Tab 1: Notes & Summary ----------------
   const [summaryDraft, setSummaryDraft] = useState<string>(doc.summary);
   const [savingSummary, setSavingSummary] = useState<boolean>(false);
@@ -436,6 +438,7 @@ export function ReaderSideDrawer({
       setDraftSelection(null);
       onClearAnnotateDraft?.();
       onClearSelectedText?.();
+      bumpNotesRevision();
     } finally {
       setCreatingNote(false);
     }
@@ -452,6 +455,7 @@ export function ReaderSideDrawer({
     const updated = await api.notes.update({ id: noteId, content: body });
     if (updated) {
       setNotes((prev) => prev.map((n) => (n.id === noteId ? updated : n)));
+      bumpNotesRevision();
     }
     setEditingNoteId(null);
   };
@@ -464,6 +468,7 @@ export function ReaderSideDrawer({
         onNotesCountChangeRef.current?.(next.length);
         return next;
       });
+      bumpNotesRevision();
     }
   };
 

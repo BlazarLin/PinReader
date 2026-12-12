@@ -224,6 +224,8 @@ export function registerIpcHandlers(ctx: IpcRegistrationContext): () => void {
     // Notes & anchored excerpts
     [IPC_CHANNELS.NOTES_LIST]: (_event, { documentId }) =>
       db.notes.listByDocument(documentId),
+    [IPC_CHANNELS.NOTES_LIST_ALL]: (_event, filter) =>
+      db.notes.listAll(filter ?? {}),
     [IPC_CHANNELS.NOTES_CREATE]: async (_event, req) => {
       const created = db.notes.create(req);
       await searchService.indexDocument(req.documentId);

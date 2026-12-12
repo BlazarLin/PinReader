@@ -182,6 +182,86 @@ describe('WorkbenchDatabase (SQLite + FTS5)', () => {
     expect(db.notes.listByDocument(doc.id)).toHaveLength(0);
   });
 
+  it('supports cross-document notes listAll filtering, countAll, update anchor preservation, and delete', () => {
+    const docTech = db.documents.create({
+      title: '分布式锁实现原理',
+      filePath: 'E:\\Docs\\dist-lock.md',
+      fileType: 'md',
+      category: 'tech'
+    });
+    const docReq = db.documents.create({
+      title: '库存扣减需求文档',
+      filePath: 'E:\\Docs\\stock-prd.pdf',
+      fileType: 'pdf',
+      category: 'requirement'
+    });
+
+    const n1 = db.notes.create({
+      documentId: docTech.id,
+      title: 'Redlock 争议要点',
+      content: '时钟漂移可能导致锁提前失效',
+      anchor: {
+        type: 'heading',
+        headingId: 'clock-drift',
+        headingText: '时钟漂移',
+        percent: 42,
+        quote: 'Clock drift across nodes breaks lease safety'
+      }
+    });
+    const n2 = db.notes.create({
+      documentId: docReq.id,
+      title: '超卖兜底规则',
+      content: '数据库乐观锁版本号校验必须开启',
+      anchor: {
+        type: 'pdf_page',
+        page: 5,
+        quote: 'Optimistic locking prevents oversell'
+      }
+    });
+
+    expect(db.notes.countAll()).toBe(2);
+    const all = db.notes.listAll();
+    expect(all).toHaveLength(2);
+    expect(all.find((n) => n.id === n1.id)?.documentTitle).toBe('分布式锁实现原理');
+    expect(all.find((n) => n.id === n1.id)?.documentFileType).toBe('md');
+    expect(all.find((n) => n.id === n1.id)?.documentCategory).toBe('tech');
+    expect(all.find((n) => n.id === n1.id)?.documentLinkStatus).toBe('ok');
+    expect(all.find((n) => n.id === n1.id)?.documentFilePath).toBe('E:\\Docs\\dist-lock.md');
+
+    // Filter by documentId
+    expect(db.notes.listAll({ documentId: docReq.id }).map((n) => n.id)).toEqual([n2.id]);
+
+    // Filter by category
+    expect(db.notes.listAll({ category: 'tech' }).map((n) => n.id)).toEqual([n1.id]);
+    expect(db.notes.listAll({ category: 'dev' })).toHaveLength(0);
+
+    // Query fuzzy match across title, content, anchor_json (quote), and document title
+    expect(db.notes.listAll({ query: 'Redlock' }).map((n) => n.id)).toEqual([n1.id]);
+    expect(db.notes.listAll({ query: '乐观锁' }).map((n) => n.id)).toEqual([n2.id]);
+    expect(db.notes.listAll({ query: 'lease safety' }).map((n) => n.id)).toEqual([n1.id]);
+    expect(db.notes.listAll({ query: '库存扣减' }).map((n) => n.id)).toEqual([n2.id]);
+
+    // Update preserves anchor coordinates while updating title/content/quote
+    const updated = db.notes.update({
+      id: n1.id,
+      title: 'Redlock 争议要点（已复核）',
+      content: '时钟漂移与 GC 停顿都需考虑',
+      anchor: {
+        ...n1.anchor!,
+        quote: 'Updated quote on lease safety'
+      }
+    });
+    expect(updated?.title).toBe('Redlock 争议要点（已复核）');
+    expect(updated?.anchor?.headingId).toBe('clock-drift');
+    expect(updated?.anchor?.percent).toBe(42);
+    expect(updated?.anchor?.quote).toBe('Updated quote on lease safety');
+
+    // Delete removes single note and updates countAll
+    expect(db.notes.delete(n2.id)).toBe(true);
+    expect(db.notes.countAll()).toBe(1);
+    expect(db.notes.listAll().map((n) => n.id)).toEqual([n1.id]);
+  });
+
   it('supports watch folders CRUD and path deduplication', () => {
     const wf = db.watchFolders.create({
       dirPath: 'E:\\Incoming\\PRDs',

@@ -9,6 +9,7 @@ import {
   Layers,
   Pin,
   Plus,
+  StickyNote,
   X
 } from 'lucide-react';
 import type { DocumentCategory } from '@shared/types';
@@ -20,6 +21,7 @@ export function Sidebar() {
   const tags = useWorkbenchStore((s) => s.tags);
   const directories = useWorkbenchStore((s) => s.directories);
   const watchFolders = useWorkbenchStore((s) => s.watchFolders);
+  const totalNotesCount = useWorkbenchStore((s) => s.totalNotesCount);
   const sidebarView = useWorkbenchStore((s) => s.sidebarView);
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
   const readingSidebarOpen = useWorkbenchStore((s) => s.readingSidebarOpen);
@@ -77,6 +79,7 @@ export function Sidebar() {
   }> = [
     { id: 'home', label: '工作台主页', icon: Home },
     { id: 'all', label: '全部文档', icon: Layers, count: counts.all },
+    { id: 'notes', label: '全部笔记', icon: StickyNote, count: totalNotesCount },
     { id: 'pinned', label: '常驻参考', icon: Pin, count: counts.pinned },
     { id: 'done', label: '已读', icon: CheckCircle2, count: counts.done },
     { id: 'archived', label: '已归档', icon: Archive, count: counts.archived },

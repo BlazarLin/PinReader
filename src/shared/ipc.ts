@@ -19,6 +19,8 @@ import type {
   HealthReport,
   IngestResult,
   NoteAnchor,
+  NotesListAllFilter,
+  NoteWithDocument,
   ProgressType,
   ReadingNote,
   ReadingProgress,
@@ -74,6 +76,7 @@ export const IPC_CHANNELS = {
 
   // Notes & anchored excerpts
   NOTES_LIST: 'notes:list',
+  NOTES_LIST_ALL: 'notes:listAll',
   NOTES_CREATE: 'notes:create',
   NOTES_UPDATE: 'notes:update',
   NOTES_DELETE: 'notes:delete',
@@ -348,6 +351,10 @@ export interface IpcContractMap {
   [IPC_CHANNELS.NOTES_LIST]: {
     req: { documentId: string };
     res: ReadingNote[];
+  };
+  [IPC_CHANNELS.NOTES_LIST_ALL]: {
+    req: NotesListAllFilter | undefined;
+    res: NoteWithDocument[];
   };
   [IPC_CHANNELS.NOTES_CREATE]: {
     req: CreateNoteRequest;

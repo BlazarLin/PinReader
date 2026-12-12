@@ -23,6 +23,7 @@ import type {
   DocumentListFilter,
   DocumentStatus,
   DocumentUpdateInput,
+  NotesListAllFilter,
   SearchQuery,
   SessionState,
   WatchEventPayload
@@ -115,6 +116,8 @@ export const api = {
 
   notes: {
     list: (documentId: string) => bridge().invoke(IPC_CHANNELS.NOTES_LIST, { documentId }),
+    listAll: (filter?: NotesListAllFilter) =>
+      bridge().invoke(IPC_CHANNELS.NOTES_LIST_ALL, filter),
     create: (payload: CreateNoteRequest) => bridge().invoke(IPC_CHANNELS.NOTES_CREATE, payload),
     update: (payload: UpdateNoteRequest) => bridge().invoke(IPC_CHANNELS.NOTES_UPDATE, payload),
     delete: (id: string) => bridge().invoke(IPC_CHANNELS.NOTES_DELETE, { id })

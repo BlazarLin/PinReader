@@ -21,6 +21,7 @@ import type {
   ReadingProgress
 } from '@shared/types';
 import { api } from '@renderer/lib/api';
+import { useWorkbenchStore } from '@renderer/stores/workbenchStore';
 import { MarkdownViewer } from '@renderer/viewers/MarkdownViewer';
 import { HtmlViewer } from '@renderer/viewers/HtmlViewer';
 import { PdfViewer } from '@renderer/viewers/PdfViewer';
@@ -84,6 +85,8 @@ export function DocumentReaderPane({
   onClosePane
 }: DocumentReaderPaneProps): JSX.Element {
   const [currentDoc, setCurrentDoc] = useState<DocumentRecord>(doc);
+  const notesRevision = useWorkbenchStore((s) => s.notesRevision);
+  const bumpNotesRevision = useWorkbenchStore((s) => s.bumpNotesRevision);
   const [reloadVersion, setReloadVersion] = useState<number>(0);
   const [internalFocusMode, setInternalFocusMode] = useState<boolean>(false);
   const [activeDrawerTab, setActiveDrawerTab] = useState<DrawerTab | null>(null);
@@ -192,7 +195,7 @@ export function DocumentReaderPane({
     return () => {
       cancelled = true;
     };
-  }, [doc.id]);
+  }, [doc.id, notesRevision]);
 
   // Dismiss floating selection capsule on Escape
   useEffect(() => {
@@ -479,13 +482,14 @@ export function DocumentReaderPane({
       }
       setNotesRefreshTick((t) => t + 1);
       setNotesCount((c) => c + 1);
+      bumpNotesRevision();
       showNoteToast('已加入笔记摘要', true);
     } catch {
       showNoteToast('保存笔记摘要失败', false);
     } finally {
       setQuickSavingNote(false);
     }
-  }, [selectionDetail, quickSavingNote, showNoteToast]);
+  }, [selectionDetail, quickSavingNote, bumpNotesRevision, showNoteToast]);
 
   const handleAnnotateSelection = useCallback(() => {
     if (!selectionDetail || selectionDetail.text.trim().length < 2) return;
@@ -971,7 +975,7 @@ export function DocumentReaderPane({
             selectedText={selectedText}
             selectionDetail={selectionDetail}
             pendingAnnotateDraft={pendingAnnotateDraft}
-            notesRefreshTick={notesRefreshTick}
+            notesRefreshTick={notesRefreshTick + notesRevision}
             onSelectTab={handleSelectDrawerTab}
             onClose={() => setActiveDrawerTab(null)}
             onClearSelectedText={() => {

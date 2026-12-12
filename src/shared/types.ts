@@ -145,6 +145,20 @@ export interface ReadingNote {
   updatedAt: number;
 }
 
+export interface NoteWithDocument extends ReadingNote {
+  documentTitle: string;
+  documentFileType: DocumentFileType;
+  documentCategory: DocumentCategory;
+  documentLinkStatus: LinkStatus;
+  documentFilePath: string;
+}
+
+export interface NotesListAllFilter {
+  documentId?: string;
+  category?: DocumentCategory | 'all';
+  query?: string;
+}
+
 export interface WatchFolder {
   id: string;
   dirPath: string;

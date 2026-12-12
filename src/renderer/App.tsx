@@ -15,6 +15,7 @@ import { WatchFoldersModal } from '@renderer/components/workbench/WatchFoldersMo
 import { SettingsModal } from '@renderer/components/workbench/SettingsModal';
 import { DashboardPage } from '@renderer/pages/DashboardPage';
 import { DocumentListPage } from '@renderer/pages/DocumentListPage';
+import { NotesManagerPage } from '@renderer/pages/NotesManagerPage';
 
 export function App() {
   const initialize = useWorkbenchStore((s) => s.initialize);
@@ -181,7 +182,13 @@ export function App() {
         <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
           {!isReading && (
             <div className="relative z-10 h-full w-full">
-              {sidebarView === 'home' ? <DashboardPage /> : <DocumentListPage />}
+              {sidebarView === 'home' ? (
+                <DashboardPage />
+              ) : sidebarView === 'notes' ? (
+                <NotesManagerPage />
+              ) : (
+                <DocumentListPage />
+              )}
             </div>
           )}
 

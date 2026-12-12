@@ -21,7 +21,7 @@ import {
   type WatchFolder
 } from '@shared/types';
 
-export type SidebarView = 'home' | 'all' | 'pinned' | 'done' | 'archived' | 'missing';
+export type SidebarView = 'home' | 'all' | 'pinned' | 'done' | 'archived' | 'missing' | 'notes';
 
 export interface WorkbenchFilters {
   category: DocumentCategory | 'all';
@@ -130,6 +130,8 @@ export interface WorkbenchStoreState {
   watchFolders: WatchFolder[];
   settings: AppSettings;
   healthReport: HealthReport | null;
+  notesRevision: number;
+  totalNotesCount: number;
 
   // Lifecycle flags
   loading: boolean;
@@ -170,6 +172,8 @@ export interface WorkbenchStoreState {
   refreshTags: () => Promise<void>;
   refreshWatchFolders: () => Promise<void>;
   refreshDirectories: () => Promise<void>;
+  refreshNotesCount: () => Promise<void>;
+  bumpNotesRevision: () => void;
 
   // Navigation & filtering
   setSidebarView: (view: SidebarView) => void;
@@ -262,6 +266,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   watchFolders: [],
   settings: DEFAULT_APP_SETTINGS,
   healthReport: null,
+  notesRevision: 0,
+  totalNotesCount: 0,
 
   loading: false,
   initialized: false,
@@ -293,17 +299,19 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set({ loading: true });
 
     try {
-      const [docsRes, tagsRes, watchRes, settingsRes, dirsRes] = await Promise.allSettled([
+      const [docsRes, tagsRes, watchRes, settingsRes, dirsRes, notesRes] = await Promise.allSettled([
         api.docs.list(),
         api.tags.list(),
         api.watch.list(),
         api.settings.getAll(),
-        api.docs.directories()
+        api.docs.directories(),
+        api.notes.listAll()
       ]);
 
       const documents = docsRes.status === 'fulfilled' ? docsRes.value : [];
       const tags = tagsRes.status === 'fulfilled' ? tagsRes.value : [];
       const watchFolders = watchRes.status === 'fulfilled' ? watchRes.value : [];
+      const totalNotesCount = notesRes.status === 'fulfilled' ? notesRes.value.length : 0;
       const rawSettings =
         settingsRes.status === 'fulfilled' ? settingsRes.value : DEFAULT_APP_SETTINGS;
       const settings: AppSettings = {
@@ -349,6 +357,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         watchFolders,
         settings,
         directories,
+        totalNotesCount,
         tabs: validTabs,
         activeTabId: restoredActiveTabId,
         lastActiveDocTabId: restoredActiveTabId !== 'home' ? restoredActiveTabId : null,
@@ -504,6 +513,20 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     } catch {
       set((state) => ({ directories: buildDirectoriesFromDocuments(state.documents) }));
     }
+  },
+
+  refreshNotesCount: async () => {
+    try {
+      const allNotes = await api.notes.listAll();
+      set({ totalNotesCount: allNotes.length });
+    } catch {
+      // ignore
+    }
+  },
+
+  bumpNotesRevision: () => {
+    set((state) => ({ notesRevision: state.notesRevision + 1 }));
+    void get().refreshNotesCount();
   },
 
   setSidebarView: (view) => {
@@ -684,6 +707,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           };
         });
         get().scheduleSessionPersist();
+        get().bumpNotesRevision();
         get().pushToast({
           tone: 'info',
           title: '已从工作台移除文档',
@@ -1027,6 +1051,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         };
       });
       get().scheduleSessionPersist();
+      get().bumpNotesRevision();
       get().pushToast({
         tone: 'info',
         title: `已撤销入库（移除 ${res.removedCount} 篇）`,
@@ -1059,7 +1084,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       lastActiveDocTabId: docId,
       splitDocId,
       readingSidebarOpen: false,
-      focusAnchor: anchor ? { docId, anchor, nonce: Date.now() } : state.focusAnchor
+      focusAnchor: anchor ? { docId, anchor: { ...anchor }, nonce: Date.now() } : state.focusAnchor
     });
     get().scheduleSessionPersist();
   },

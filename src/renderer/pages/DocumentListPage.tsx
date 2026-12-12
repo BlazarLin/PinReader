@@ -25,7 +25,10 @@ import {
 
 type ListSortBy = 'lastOpenedAt' | 'addedAt' | 'updatedAt' | 'title';
 
-const VIEW_META: Record<Exclude<SidebarView, 'home'>, { title: string; subtitle: string }> = {
+const VIEW_META: Record<
+  Exclude<SidebarView, 'home' | 'notes'>,
+  { title: string; subtitle: string }
+> = {
   all: {
     title: '全部文档',
     subtitle: '浏览未归档的全部本地文档与图片（MD / HTML / PDF / TXT / PNG / BMP / SVG / JPG 等）'
@@ -62,8 +65,8 @@ export function DocumentListPage() {
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [sortBy, setSortBy] = useState<ListSortBy>('lastOpenedAt');
 
-  const currentView: Exclude<SidebarView, 'home'> =
-    sidebarView === 'home' ? 'all' : sidebarView;
+  const currentView: Exclude<SidebarView, 'home' | 'notes'> =
+    sidebarView === 'home' || sidebarView === 'notes' ? 'all' : sidebarView;
   const meta = VIEW_META[currentView];
 
   const scopedDocs = useMemo(() => {
