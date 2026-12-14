@@ -1,6 +1,6 @@
 {
   "name": "pinreader",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "PinReader — Local desktop workbench for pinning, managing, and reading Markdown, HTML, PDF, TXT, and image documents",
   "main": "./out/main/index.js",
