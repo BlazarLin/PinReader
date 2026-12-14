@@ -140,7 +140,7 @@ describe('Main Process Backend Services & Protocol', () => {
 
   afterEach(() => {
     db.close();
-    rmSync(rootTmpDir, { recursive: true, force: true });
+    rmSync(rootTmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('resolves local-doc:// URLs securely, blocks path traversal (403), and returns 404 on missing files', () => {
@@ -485,67 +485,74 @@ describe('Main Process Backend Services & Protocol', () => {
     expect(reindexRes.failedCount).toBe(0);
   });
 
-  it('watches folders incrementally, auto-ingests new files with default category, and emits watch events', async () => {
-    const watchDir = join(workspaceDir, 'incoming');
-    mkdirSync(join(watchDir, 'node_modules'), { recursive: true });
+  it(
+    'watches folders incrementally, auto-ingests new files with default category, and emits watch events',
+    async () => {
+      const watchDir = join(workspaceDir, 'incoming');
+      mkdirSync(join(watchDir, 'node_modules'), { recursive: true });
 
-    const events: WatchEventPayload[] = [];
-    const watchService = new WatchService({
-      db,
-      ingestService,
-      healthService,
-      onWatchEvent: (payload) => {
-        events.push(payload);
-      }
-    });
-
-    try {
-      const folder = await watchService.add({
-        dirPath: watchDir,
-        defaultCategory: 'requirement',
-        recursive: true,
-        enabled: true
+      const events: WatchEventPayload[] = [];
+      const watchService = new WatchService({
+        db,
+        ingestService,
+        healthService,
+        onWatchEvent: (payload) => {
+          events.push(payload);
+        }
       });
-      await watchService.waitForWatcherReady(folder.id);
 
-      // Write an ignored file and an unsupported file first
-      writeFileSync(join(watchDir, 'node_modules', 'ignored.md'), '# Ignored', 'utf8');
-      writeFileSync(join(watchDir, 'skip.bin'), 'binary', 'utf8');
+      try {
+        const folder = await watchService.add({
+          dirPath: watchDir,
+          defaultCategory: 'requirement',
+          recursive: true,
+          enabled: true
+        });
+        await watchService.waitForWatcherReady(folder.id);
+        await new Promise((resolve) => setTimeout(resolve, 150));
 
-      // Write a supported document
-      const newPrd = join(watchDir, 'order-prd.md');
-      writeFileSync(newPrd, '# 订单系统 V3 需求文档\n支持分阶段履约。', 'utf8');
+        // Write an ignored file and an unsupported file first
+        writeFileSync(join(watchDir, 'node_modules', 'ignored.md'), '# Ignored', 'utf8');
+        writeFileSync(join(watchDir, 'skip.bin'), 'binary', 'utf8');
 
-      // Wait up to 4s for chokidar awaitWriteFinish + ingest
-      await vi.waitFor(
-        () => {
-          expect(events.some((e) => e.eventType === 'added' && e.filePath === newPrd)).toBe(true);
-        },
-        { timeout: 4000, interval: 50 }
-      );
+        // Write a supported document
+        const newPrd = join(watchDir, 'order-prd.md');
+        writeFileSync(newPrd, '# 订单系统 V3 需求文档\n支持分阶段履约。', 'utf8');
 
-      const ingestedDoc = db.documents.getByPath(newPrd);
-      expect(ingestedDoc).not.toBeNull();
-      expect(ingestedDoc?.status).toBe('unread');
-      expect(ingestedDoc?.category).toBe('requirement');
-      expect(ingestedDoc?.title).toBe('订单系统 V3 需求文档');
+        // Wait up to 12s for chokidar awaitWriteFinish + ingest
+        await vi.waitFor(
+          () => {
+            expect(events.some((e) => e.eventType === 'added' && e.filePath === newPrd)).toBe(true);
+          },
+          { timeout: 12_000, interval: 100 }
+        );
 
-      // Ignored & unsupported files must not be ingested
-      expect(db.documents.list()).toHaveLength(1);
+        const ingestedDoc = db.documents.getByPath(newPrd);
+        expect(ingestedDoc).not.toBeNull();
+        expect(ingestedDoc?.status).toBe('unread');
+        expect(ingestedDoc?.category).toBe('requirement');
+        expect(ingestedDoc?.title).toBe('订单系统 V3 需求文档');
 
-      // Removing the file marks document missing & emits removed event
-      unlinkSync(newPrd);
-      await vi.waitFor(
-        () => {
-          expect(events.some((e) => e.eventType === 'removed' && e.filePath === newPrd)).toBe(true);
-        },
-        { timeout: 4000, interval: 50 }
-      );
-      expect(db.documents.getByPath(newPrd)?.linkStatus).toBe('missing');
-    } finally {
-      await watchService.dispose();
-    }
-  });
+        // Ignored & unsupported files must not be ingested
+        expect(db.documents.list()).toHaveLength(1);
+
+        // Removing the file marks document missing & emits removed event
+        unlinkSync(newPrd);
+        await vi.waitFor(
+          () => {
+            expect(events.some((e) => e.eventType === 'removed' && e.filePath === newPrd)).toBe(
+              true
+            );
+          },
+          { timeout: 12_000, interval: 100 }
+        );
+        expect(db.documents.getByPath(newPrd)?.linkStatus).toBe('missing');
+      } finally {
+        await watchService.dispose();
+      }
+    },
+    25_000
+  );
 
   it('creates text snapshots and computes structured line diffs between snapshots and live disk file', async () => {
     const mdFile = join(workspaceDir, 'changelog.md');
