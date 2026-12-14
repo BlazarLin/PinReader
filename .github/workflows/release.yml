@@ -72,11 +72,12 @@ jobs:
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
-          $artifacts = Get-ChildItem -Path release -Include "PinReader-Setup-*.exe", "PinReader-Portable-*.exe" -File | Sort-Object Name
-          if ($artifacts.Count -eq 0) {
+          Get-ChildItem -Path release -File | Select-Object Name, Length | Out-Host
+          $artifacts = @(Get-ChildItem -Path release -File | Where-Object { $_.Name -like 'PinReader-Setup-*.exe' -or $_.Name -like 'PinReader-Portable-*.exe' } | Sort-Object Name)
+          if (-not ($artifacts.Count -gt 0)) {
             throw "No PinReader Windows installer artifacts were found in release/."
           }
-          $lines = foreach ($file in $artifacts) {
+          [string[]]$lines = foreach ($file in $artifacts) {
             $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($file.Name)"
           }
@@ -86,10 +87,13 @@ jobs:
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: PinReader ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             release/PinReader-Setup-*.exe
             release/PinReader-Portable-*.exe
